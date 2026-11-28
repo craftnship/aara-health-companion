@@ -1,0 +1,114 @@
+// Speech-synthesis helpers kept free of React so they can be unit tested with `node --test`.
+
+export type VoiceLike = { lang: string; name: string };
+
+export type UtteranceLike = {
+  text: string;
+  lang: string;
+  rate: number;
+  voice: unknown;
+  onend: (() => void) | null;
+  onerror: ((e: { error?: string }) => void) | null;
+};
+
+export type SynthLike = {
+  speak: (u: UtteranceLike) => void;
+  cancel: () => void;
+  getVoices: () => VoiceLike[];
+  addEventListener?: (type: 'voiceschanged', cb: () => void) => void;
+  removeEventListener?: (type: 'voiceschanged', cb: () => void) => void;
+};
+
+/** Text Aara should say aloud: the backend's spoken form when present, else the displayed reply. */
+export function speechTextFor(answer: { reply: string; speech?: string | null }): string {
+  return (answer.speech && answer.speech.trim()) || answer.reply;
+}
+
+/**
+ * Split text into sentence-sized chunks so long responses are spoken in full.
+ * Chrome silently stops a single utterance after roughly 15 seconds, which cut
+ * off the end of longer answers (including the verified-source sentence).
+ * Every character of the input is preserved across the returned chunks.
+ */
+export function splitForSpeech(text: string, maxLength = 160): string[] {
+  const clean = text.replace(/\s+/g, ' ').trim();
+  if (!clean) return [];
+  // Split only on sentence punctuation followed by a space, so "2.5 mg" or "08:00" stay intact.
+  const sentences = clean.split(/(?<=[.!?।])\s+/);
+  const chunks: string[] = [];
+  for (const raw of sentences) {
+    const sentence = raw.trim();
+    if (!sentence) continue;
+    if (sentence.length <= maxLength) { chunks.push(sentence); continue; }
+    // Over-long sentence: break on commas/semicolons, then on spaces as a last resort.
+    let current = '';
+    for (const part of sentence.split(/(?<=[,;])\s+|\s+/)) {
+      const next = current ? `${current} ${part}` : part;
+      if (next.length > maxLength && current) { chunks.push(current); current = part; }
+      else current = next;
+    }
+    if (current) chunks.push(current);
+  }
+  return chunks;
+}
+
+/** Exact language match first (ta-IN), then same base language (ta-*). */
+export function pickVoice<V extends VoiceLike>(voices: V[], lang: string): V | undefined {
+  const wanted = lang.toLowerCase().replace('_', '-');
+  const base = wanted.split('-')[0];
+  return voices.find(v => v.lang.toLowerCase().replace('_', '-') === wanted)
+    ?? voices.find(v => v.lang.toLowerCase().replace('_', '-').split('-')[0] === base);
+}
+
+/** Voices load asynchronously in Chrome; wait briefly for them instead of assuming none exist. */
+export function loadVoices(synth: SynthLike, timeoutMs = 1500): Promise<VoiceLike[]> {
+  const existing = synth.getVoices();
+  if (existing.length || !synth.addEventListener) return Promise.resolve(existing);
+  return new Promise(resolve => {
+    const done = () => {
+      clearTimeout(timer);
+      synth.removeEventListener?.('voiceschanged', done);
+      resolve(synth.getVoices());
+    };
+    const timer = setTimeout(done, timeoutMs);
+    synth.addEventListener!('voiceschanged', done);
+  });
+}
+
+export type SpeakOptions = {
+  synth: SynthLike;
+  createUtterance: (text: string) => UtteranceLike;
+  text: string;
+  lang: string;
+  rate?: number;
+  onMissingVoice?: () => void;
+  onError?: (error: string) => void;
+  onDone?: () => void;
+};
+
+/**
+ * Speak the complete text as a queue of utterances. Returns the utterances; the caller
+ * should keep a reference until speech ends so Chrome does not garbage-collect them
+ * mid-sentence (another cause of truncated speech).
+ */
+export async function speakAll(opts: SpeakOptions): Promise<UtteranceLike[]> {
+  const { synth, createUtterance, text, lang, rate = 0.88 } = opts;
+  synth.cancel();
+  const voice = pickVoice(await loadVoices(synth), lang);
+  if (!voice) opts.onMissingVoice?.();
+  const chunks = splitForSpeech(text);
+  const utterances = chunks.map((chunk, i) => {
+    const u = createUtterance(chunk);
+    u.lang = lang;
+    u.rate = rate;
+    if (voice) u.voice = voice;
+    u.onerror = e => { if (e.error !== 'interrupted' && e.error !== 'canceled') opts.onError?.(e.error ?? 'unknown'); };
+    if (i === chunks.length - 1) u.onend = () => opts.onDone?.();
+    return u;
+  });
+  // A speak() issued in the same tick as cancel() is sometimes dropped by Chrome.
+  await new Promise(r => setTimeout(r, 50));
+  utterances.forEach(u => synth.speak(u));
+  if (!utterances.length) opts.onDone?.();
+  return utterances;
+}
