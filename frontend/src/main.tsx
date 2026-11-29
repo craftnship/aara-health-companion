@@ -2,7 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import './style.css';
 import { speakAll, speechTextFor, type UtteranceLike } from './speech';
-import { optionalFeatureNotes } from './features';
+import { deploymentInfo, optionalFeatureNotes } from './features';
 import { ProfileScreen } from './ProfileScreen';
 import { PrescriptionScreen } from './PrescriptionScreen';
 import { medSourceLabel, rxStrings } from './rxUi';
@@ -45,6 +45,8 @@ function App(){
  const chatEndRef=useRef<HTMLDivElement|null>(null);
  // Feature-level status from the backend (only configured/not-configured flags and messages; never key values).
  const [optionalNotes,setOptionalNotes]=useState<string[]>([]);
+ // Hosted public demo (e.g. Vercel): per-visitor temporary data and no uploads; reported by the server.
+ const [deployment,setDeployment]=useState({hostedDemo:false,uploadsEnabled:true});
  const refresh=async()=>{
   const r=await fetch('/api/medications');if(!r.ok)throw new Error('Unable to load patient');
   const data:MedicinesResponse=await r.json();setRecord(data);
@@ -53,7 +55,7 @@ function App(){
  useEffect(()=>{
   refresh().catch(e=>setError(String(e)));
   fetch('/api/profile').then(r=>r.ok?r.json():null).then((d:ProfileResponse|null)=>{if(d)setNextAppointment(d.nextAppointment);}).catch(()=>{});
-  fetch('/api/features').then(r=>r.ok?r.json():null).then(d=>setOptionalNotes(optionalFeatureNotes(d))).catch(()=>{});
+  fetch('/api/features').then(r=>r.ok?r.json():null).then(d=>{setOptionalNotes(optionalFeatureNotes(d));setDeployment(deploymentInfo(d));}).catch(()=>{});
   // Restore an in-progress symptom conversation after a page reload.
   fetch('/api/conversations/active').then(r=>r.ok?r.json():null).then(d=>setView(v=>restoreView(v,d))).catch(()=>{});
   return ()=>window.speechSynthesis?.cancel();
@@ -130,8 +132,9 @@ function App(){
  return <div className="shell" lang={language}>
   <header><div className="logo">aara<span>.</span></div><span className="tag">{t.tag}</span></header>
   <div className="demo">{t.demoBanner}</div>
+  {deployment.hostedDemo&&<div className="publicDemo" role="note">{t.publicDemo}</div>}
   <nav className="screens" aria-label="Aara">{(['today','prescriptions','profile'] as const).map(s=><button key={s} aria-current={screen===s?'page':undefined} className={screen===s?'selected':''} onClick={()=>setScreen(s)}>{s==='today'?p.navToday:s==='prescriptions'?rxs.nav:p.navProfile}</button>)}</nav>
-  {screen==='prescriptions'?<PrescriptionScreen language={language} onScheduleChanged={()=>{refresh().catch(e=>setError(String(e)));}} onOpenToday={()=>setScreen('today')}/>
+  {screen==='prescriptions'?<PrescriptionScreen language={language} onScheduleChanged={()=>{refresh().catch(e=>setError(String(e)));}} onOpenToday={()=>setScreen('today')} uploadsEnabled={deployment.uploadsEnabled}/>
   :screen==='profile'?<ProfileScreen language={language} conversationActive={active} onBackToConversation={()=>setScreen('today')} onSaved={d=>setNextAppointment(d.nextAppointment)}/>:<>
   <section className="intro"><p className="eyebrow">{t.eyebrow}</p><h1>{t.greeting(patientName(record?.patient,language))}</h1><p>{t.introSub}</p></section>
   <section className="voice card">

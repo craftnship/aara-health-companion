@@ -26,11 +26,14 @@ def create_tables(conn):
 
 
 def seed_baseline(conn, patient_id, baseline, now_iso):
-    """Insert the synthetic baseline schedule once (a fresh volume or an upgraded database)."""
+    """Insert the synthetic baseline schedule once (a fresh volume or an upgraded database).
+
+    Race-safe: concurrent first requests may both see an empty table; INSERT OR IGNORE makes the
+    second seed a no-op instead of a duplicate-key error."""
     if conn.execute("SELECT 1 FROM medications WHERE patient_id=? LIMIT 1", (patient_id,)).fetchone():
         return False
     for med in baseline:
-        conn.execute("INSERT INTO medications (id, patient_id, name, name_ta, name_hi, strength, time, instruction, instruction_ta, "
+        conn.execute("INSERT OR IGNORE INTO medications (id, patient_id, name, name_ta, name_hi, strength, time, instruction, instruction_ta, "
                      "instruction_hi, status, verification, source, prescription_id, created_at, updated_at) "
                      "VALUES (?,?,?,?,?,?,?,?,?,?, 'active', ?, 'baseline', NULL, ?, ?)",
                      (med["id"], patient_id, med["name"], med.get("name_ta"), med.get("name_hi"), med["strength"], med["time"],

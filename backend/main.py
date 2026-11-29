@@ -1,6 +1,8 @@
 """Aara: deterministic, synthetic healthcare demo; no medical diagnosis."""
+import contextvars
 import hashlib
 import json
+import secrets
 import logging
 import os
 import re
@@ -17,6 +19,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 import config
 import conversation as conv
 import health_profile as hp
+import hosting
 import prescriptions as rx
 import schedule
 
@@ -24,6 +27,12 @@ app = FastAPI(title="Aara Demo API", version="0.1.0")
 logger = logging.getLogger("uvicorn.error")
 TZ = ZoneInfo("Asia/Kolkata")
 DB_PATH = os.getenv("AARA_DB_PATH", "/tmp/aara-demo.db")
+# Hosted demo mode points each request at the visitor's own temporary database (see hosting.py).
+_request_db_path: contextvars.ContextVar = contextvars.ContextVar("aara_request_db_path", default=None)
+
+
+def _db_path():
+    return _request_db_path.get() or DB_PATH
 PATIENT = {"id": "meenakshi", "name": "Meenakshi R.", "name_ta": "மீனாட்சி", "name_hi": "मीनाक्षी", "age": 67, "language": "ta-IN", "demo": True,
            "conditions": ["Type 2 diabetes", "Hypertension"]}
 MEDICATIONS = [
@@ -200,8 +209,9 @@ def hindi_strength_spoken(strength):
 
 @contextmanager
 def db():
-    Path(DB_PATH).parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(DB_PATH, timeout=10)
+    path = _db_path()
+    Path(path).parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(path, timeout=10)
     try:
         conn.execute("CREATE TABLE IF NOT EXISTS confirmations (id INTEGER PRIMARY KEY AUTOINCREMENT, medicine_id TEXT NOT NULL, local_date TEXT NOT NULL, confirmed_at TEXT NOT NULL, UNIQUE(medicine_id,local_date))")
         conn.execute("CREATE TABLE IF NOT EXISTS conversations (id TEXT PRIMARY KEY, patient_id TEXT NOT NULL, status TEXT NOT NULL, state TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL)")
@@ -215,6 +225,27 @@ def db():
         yield conn
     finally:
         conn.close()
+
+@app.middleware("http")
+async def demo_session(request: Request, call_next):
+    """Hosted demo only: isolate each visitor in their own temporary synthetic database."""
+    if not hosting.is_hosted_demo() or request.url.path in hosting.SESSIONLESS_PATHS:
+        return await call_next(request)
+    sid = request.cookies.get(hosting.SESSION_COOKIE)
+    new_session = not hosting.valid_session_id(sid)
+    if new_session:
+        sid = secrets.token_hex(16)
+        hosting.prune()
+    token = _request_db_path.set(str(hosting.session_db_path(sid)))
+    try:
+        response = await call_next(request)
+    finally:
+        _request_db_path.reset(token)
+    if new_session:
+        response.set_cookie(hosting.SESSION_COOKIE, sid, max_age=hosting.SESSION_TTL_SECONDS, httponly=True, secure=True,
+                            samesite="lax", path="/")
+    return response
+
 
 @app.on_event("startup")
 def initialize():
@@ -241,7 +272,7 @@ def _database_ready():
 def health():
     ready = _database_ready()
     return {"status": "ok" if ready else "degraded", "mode": "synthetic-demo", "api_key_required": False,
-            "database": "ready" if ready else "unavailable",
+            "database": "ready" if ready else "unavailable", "storage": hosting.deployment_info()["storage"],
             "demoData": {"patient": PATIENT["id"], "medications": len(MEDICATIONS), "synthetic": True,
                          "activeMedications": _active_count() if ready else None}}
 
@@ -260,13 +291,13 @@ def _active_meds(conn):
 
 def _upload_dir():
     # Next to the SQLite database, i.e. inside the existing /data volume in Docker.
-    return Path(os.getenv("AARA_UPLOAD_DIR") or Path(DB_PATH).parent / "prescriptions")
+    return Path(os.getenv("AARA_UPLOAD_DIR") or Path(_db_path()).parent / "prescriptions")
 
 
 @app.get("/api/features")
 def features():
     """Feature-level availability. Reports whether optional credentials are configured, never their values."""
-    return {"apiKeyRequired": False, "features": config.feature_status()}
+    return {"apiKeyRequired": False, "features": config.feature_status(), "deployment": hosting.deployment_info()}
 
 def _confirmed_today(conn, now):
     rows = conn.execute("SELECT medicine_id, confirmed_at FROM confirmations WHERE local_date=?", (now.date().isoformat(),)).fetchall()
@@ -411,6 +442,9 @@ def create_demo_prescription():
 async def upload_prescription(request: Request, filename: str, prescribedDate: Optional[str] = None,
                               clinicianName: Optional[str] = None, clinicianRegistration: Optional[str] = None):
     """Raw-body upload of one PDF/JPG/PNG (max 5 MB). Stored as a document only: no candidate lines are created."""
+    if hosting.is_hosted_demo():
+        # Public demo: never store visitor documents in shared or temporary storage.
+        raise HTTPException(403, hosting.UPLOADS_DISABLED_MESSAGE)
     meta = _rx_call(lambda: _validated_meta(prescribedDate, clinicianName, clinicianRegistration))
     data = bytearray()
     async for chunk in request.stream():

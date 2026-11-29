@@ -86,7 +86,7 @@ export type RxStrings = {
   stale: string; rejectRx: string; rejectTitle: string; rejectBody: string; rejectConfirm: string;
   resetDemo: string; resetTitle: string; resetBody: string; resetConfirm: string; errorGeneric: string;
   medVerified: string; medPatientConfirmed: string; selectMedicine: string; noDecisionsYet: string;
-  demoWarningTitle: string; demoWarningBody: string; demoListNote: string; clinicianAckLabel: string;
+  demoWarningTitle: string; demoWarningBody: string; demoListNote: string; clinicianAckLabel: string; uploadsDisabled: string;
   blockers: Record<string, (name: string) => string>;
 };
 
@@ -130,6 +130,7 @@ const en: RxStrings = {
   demoWarningTitle: 'Synthetic demo only — not real medical instructions',
   demoWarningBody: 'This prescription is fictional. Its changes — moving Metformin to 20:30 after dinner and stopping Atorvastatin — exist only to show how Aara works. They are not instructions or permission for any real person to change, stop or start a medicine. Real treatment changes must be confirmed with the prescribing clinician.',
   demoListNote: 'Fictional changes for demonstration only — not medical instructions.',
+  uploadsDisabled: 'Uploads are turned off on this public demo so that no real medical records are stored. Use the synthetic demo prescription above.',
   clinicianAckLabel: 'I understand this is not clinical approval. Any real change to my treatment must first be confirmed with my prescribing clinician.',
   blockers: {
     needs_decision: n => `Accept or reject “${n}”.`, missing: n => `“${n}” is missing details. Fill them in from the prescription, or reject the line.`,
@@ -177,6 +178,7 @@ const hi: RxStrings = {
   demoWarningTitle: 'सिर्फ़ नमूना डेमो — असली चिकित्सा निर्देश नहीं',
   demoWarningBody: 'यह पर्चा काल्पनिक है। इसके बदलाव — Metformin को रात के खाने के बाद 20:30 पर करना और Atorvastatin बंद करना — सिर्फ़ यह दिखाने के लिए हैं कि आरा कैसे काम करती है। ये किसी असली व्यक्ति के लिए कोई दवा बदलने, बंद करने या शुरू करने का निर्देश या अनुमति नहीं हैं। इलाज में असली बदलाव की पुष्टि पर्चा लिखने वाले डॉक्टर से ही होनी चाहिए।',
   demoListNote: 'सिर्फ़ दिखाने के लिए काल्पनिक बदलाव — चिकित्सा निर्देश नहीं।',
+  uploadsDisabled: 'इस सार्वजनिक डेमो पर अपलोड बंद है, ताकि कोई असली मेडिकल रिकॉर्ड न रखा जाए। ऊपर दिया नमूना डेमो पर्चा इस्तेमाल करें।',
   clinicianAckLabel: 'मैं समझती हूँ कि यह डॉक्टर की मंज़ूरी नहीं है। मेरे इलाज में कोई भी असली बदलाव पहले मेरे पर्चा लिखने वाले डॉक्टर से पक्का करना ज़रूरी है।',
   blockers: {
     needs_decision: n => `“${n}” को स्वीकार या अस्वीकार करें।`, missing: n => `“${n}” में जानकारी अधूरी है। पर्चे से भरिए, या लाइन अस्वीकार कीजिए।`,
@@ -224,6 +226,7 @@ const ta: RxStrings = {
   demoWarningTitle: 'மாதிரி டெமோ மட்டும் — உண்மையான மருத்துவ வழிமுறைகள் அல்ல',
   demoWarningBody: 'இந்த மருந்துச்சீட்டு கற்பனையானது. இதன் மாற்றங்கள் — Metformin-ஐ இரவு உணவுக்குப் பிறகு 20:30-க்கு மாற்றுவதும் Atorvastatin-ஐ நிறுத்துவதும் — ஆரா எப்படி வேலை செய்கிறது என்பதைக் காட்டுவதற்காக மட்டுமே. இவை எந்த உண்மையான நபருக்கும் மருந்தை மாற்ற, நிறுத்த அல்லது தொடங்க வழிமுறையோ அனுமதியோ அல்ல. சிகிச்சையில் உண்மையான மாற்றங்களை மருந்துச்சீட்டு எழுதிய மருத்துவரிடம் உறுதிப்படுத்த வேண்டும்.',
   demoListNote: 'காட்டுவதற்காக மட்டுமான கற்பனை மாற்றங்கள் — மருத்துவ வழிமுறைகள் அல்ல.',
+  uploadsDisabled: 'உண்மையான மருத்துவ பதிவுகள் சேமிக்கப்படாமல் இருக்க, இந்தப் பொது டெமோவில் பதிவேற்றம் முடக்கப்பட்டுள்ளது. மேலே உள்ள மாதிரி டெமோ மருந்துச்சீட்டைப் பயன்படுத்தவும்.',
   clinicianAckLabel: 'இது மருத்துவரின் ஒப்புதல் அல்ல என்பதை நான் புரிந்துகொண்டேன். என் சிகிச்சையில் எந்த உண்மையான மாற்றத்தையும் முதலில் என் மருந்துச்சீட்டு எழுதிய மருத்துவரிடம் உறுதிப்படுத்த வேண்டும்.',
   blockers: {
     needs_decision: n => `“${n}” வரியை ஏற்கவும் அல்லது நிராகரிக்கவும்.`, missing: n => `“${n}” வரியில் விவரங்கள் இல்லை. மருந்துச்சீட்டிலிருந்து நிரப்புங்கள், அல்லது நிராகரியுங்கள்.`,

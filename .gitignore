@@ -32,3 +32,6 @@ venv/
 
 # Logs
 *.log
+
+# Vercel CLI working state (vercel link / vercel dev)
+.vercel/

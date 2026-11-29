@@ -9,7 +9,7 @@ import {
 import { formatIsoDate } from './profileUi';
 
 type ActiveMed = { id: string; name: string; strength: string; time: string };
-type Props = { language: Lang; onScheduleChanged: () => void; onOpenToday: () => void };
+type Props = { language: Lang; onScheduleChanged: () => void; onOpenToday: () => void; uploadsEnabled?: boolean };
 type Dialog = null | 'activate' | 'reject' | 'reset';
 
 async function call<T>(url: string, init?: RequestInit): Promise<T> {
@@ -29,7 +29,7 @@ function ValueLine({ v, s }: { v: Values; s: RxStrings }) {
   return <span>{part(v.name)} · {part(v.strength)} · {part(v.time)} · {part(v.instruction)}</span>;
 }
 
-export function PrescriptionScreen({ language, onScheduleChanged, onOpenToday }: Props) {
+export function PrescriptionScreen({ language, onScheduleChanged, onOpenToday, uploadsEnabled = true }: Props) {
   const s = rxStrings(language);
   const [list, setList] = useState<Prescription[] | null>(null);
   const [current, setCurrent] = useState<Prescription | null>(null);
@@ -182,16 +182,18 @@ export function PrescriptionScreen({ language, onScheduleChanged, onOpenToday }:
     {current ? detail(current) : <>
       <section className="card rxStart">
         <div className="editActions"><button className="primary" disabled={busy} onClick={() => void loadDemo()}>{s.loadDemo}</button></div>
+        {uploadsEnabled ? <>
         <h3>{s.uploadTitle}</h3>
-        <div className="editRow">
-          <label className="field"><span>{s.chooseFile}</span><input type="file" accept={ACCEPT_ATTR} aria-describedby="rx-file-hint"
-            onChange={e => { setError(''); setFile(e.target.files?.[0] ?? null); }} /></label>
-          <label className="field"><span>{s.prescribedDate} ({s.optional})</span><input type="date" value={meta.prescribedDate} onChange={e => setMeta({ ...meta, prescribedDate: e.target.value })} /></label>
-          <label className="field"><span>{s.clinicianName} ({s.optional})</span><input value={meta.clinicianName} maxLength={120} onChange={e => setMeta({ ...meta, clinicianName: e.target.value })} /></label>
-          <label className="field"><span>{s.clinicianRegistration} ({s.optional})</span><input value={meta.clinicianRegistration} maxLength={60} onChange={e => setMeta({ ...meta, clinicianRegistration: e.target.value })} /></label>
-        </div>
-        <p id="rx-file-hint" className="muted">{s.fileHint}</p>
-        <div className="editActions"><button disabled={busy} onClick={() => void doUpload()}>{busy ? s.uploading : s.upload}</button></div>
+          <div className="editRow">
+            <label className="field"><span>{s.chooseFile}</span><input type="file" accept={ACCEPT_ATTR} aria-describedby="rx-file-hint"
+              onChange={e => { setError(''); setFile(e.target.files?.[0] ?? null); }} /></label>
+            <label className="field"><span>{s.prescribedDate} ({s.optional})</span><input type="date" value={meta.prescribedDate} onChange={e => setMeta({ ...meta, prescribedDate: e.target.value })} /></label>
+            <label className="field"><span>{s.clinicianName} ({s.optional})</span><input value={meta.clinicianName} maxLength={120} onChange={e => setMeta({ ...meta, clinicianName: e.target.value })} /></label>
+            <label className="field"><span>{s.clinicianRegistration} ({s.optional})</span><input value={meta.clinicianRegistration} maxLength={60} onChange={e => setMeta({ ...meta, clinicianRegistration: e.target.value })} /></label>
+          </div>
+          <p id="rx-file-hint" className="muted">{s.fileHint}</p>
+          <div className="editActions"><button disabled={busy} onClick={() => void doUpload()}>{busy ? s.uploading : s.upload}</button></div>
+        </> : <p className="uploadsDisabled" role="note">{s.uploadsDisabled}</p>}
       </section>
       <section className="card"><h3>{s.listTitle}</h3>
         {list === null ? null : list.length === 0 ? <p className="muted">{s.listEmpty}</p>
