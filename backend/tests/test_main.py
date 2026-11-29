@@ -106,7 +106,8 @@ def test_medication_details_are_exact():
         "id": "metformin", "name": "Metformin", "strength": "500 mg", "time": "13:00",
         "time_name_ta": "மதியம்", "time_name_hi": "दोपहर", "day": "today", "date": "2026-11-28",
         "weekday_ta": "சனிக்கிழமை", "weekday_hi": "शनिवार", "weekday_en": "Saturday", "instruction": "After lunch",
-        "verified": True, "source": "synthetic verified schedule / scripted safety flows", "confirmed_at": None}
+        "verified": True, "source": "synthetic verified schedule / scripted safety flows", "confirmed_at": None,
+        "verification": "synthetic_verified", "prescriptionId": None}
 
 
 def test_tomorrow_date_rolls_over():

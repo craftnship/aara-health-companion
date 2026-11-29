@@ -624,12 +624,20 @@ def step(state: dict, text: str, language: str, patient: dict, now: datetime,
     if is_command(text, REPEAT_CMDS):
         return _ask(state, msg("repeat_prefix", lang, patient) + " " + current_question(state, lang, patient), lang, now, event="repeat")
 
-    # 3. Never diagnose or advise medication changes; re-ask the current question.
+    # 3. A question that names a medicine (timing / instructions) or asks about the saved profile is answered first.
+    #    Generic words such as "எப்போ"/"कब" alone never trigger this, so onset answers stay answers, and
+    #    "Should I stop Metformin?" comes back as a medication-safety answer, which falls through to step 4.
+    if stage in ("ask_onset", "ask_red_flags", "offer_summary") and re.search(QUESTION_CUES, normalize(text)):
+        reply = _maybe_medication(state, text, lang, patient, now, medication_reply, specific_only=True)
+        if reply:
+            return reply
+
+    # 4. Never diagnose or advise medication changes; re-ask the current question.
     if is_med_change_or_cause_question(text):
         return _ask(state, msg("no_cause", lang, patient) + " " + msg("back_to_question", lang, patient) + " "
                     + current_question(state, lang, patient), lang, now, event="clarify")
 
-    # 4. Stage-specific handling.
+    # 5. Stage-specific handling.
     if stage == "ask_symptom":
         found = detect_symptoms(text)
         if found:
@@ -694,12 +702,20 @@ def step(state: dict, text: str, language: str, patient: dict, now: datetime,
     raise ValueError(f"Unknown stage {stage}")
 
 
-def _maybe_medication(state, text, lang, patient, now, medication_reply) -> Optional[Reply]:
-    """Answer a medication question asked mid-conversation, then return to the current question."""
+# Side answers that are specific enough to take precedence over the stage parser when the patient asks a
+# question (e.g. "When should I take Vitamin D3?" must not be read as an onset answer because of the "3").
+SPECIFIC_SIDE_INTENTS = ("medication_detail", "medication_list")
+QUESTION_CUES = r"\?|\b(?:when|what|which|who|how)\b|எப்போ|என்ன|என்னென்ன|யார்|कब|क्या|कौन|कितन|\b(?:kab|kya|kaun|eppo|enna)\b"
+
+
+def _maybe_medication(state, text, lang, patient, now, medication_reply, specific_only=False) -> Optional[Reply]:
+    """Answer a medication or profile question asked mid-conversation, then return to the current question."""
     if not medication_reply:
         return None
     med = medication_reply(text, state["language"])
     if not med:
+        return None
+    if specific_only and not (med.get("intent") in SPECIFIC_SIDE_INTENTS or str(med.get("intent", "")).startswith("profile_")):
         return None
     question = current_question(state, lang, patient)
     back = msg("back_to_question", lang, patient)

@@ -4,11 +4,13 @@ import './style.css';
 import { speakAll, speechTextFor, type UtteranceLike } from './speech';
 import { optionalFeatureNotes } from './features';
 import { ProfileScreen } from './ProfileScreen';
+import { PrescriptionScreen } from './PrescriptionScreen';
+import { medSourceLabel, rxStrings } from './rxUi';
 import { formatIsoDate, localized, profileStrings, type Item, type ProfileResponse } from './profileUi';
 import { LANGUAGES, instructionFor, patientName, readStoredLanguage, resolveLanguage, storeLanguage, strings, type Lang } from './i18n';
 import { answerLabel, applyAnswer, askBody, emptyView, isActive, restoreView, type Answer, type Conversation, type View } from './conversationUi';
 
-type Medicine = { id:string; name:string; strength:string; time:string; instruction:string; instruction_ta?:string; instruction_hi?:string; verified:boolean; confirmed_at:string|null };
+type Medicine = { id:string; name:string; strength:string; time:string; instruction:string; instruction_ta?:string; instruction_hi?:string; verified:boolean; verification?:string; confirmed_at:string|null };
 type MedicinesResponse = { patient:{ name:string; name_ta?:string; name_hi?:string; age:number; language:string }; medications:Medicine[]; date:string };
 type RecognitionResult = { results: ArrayLike<ArrayLike<{transcript:string}>> };
 type BrowserRecognition = { lang:string; onresult:((e:RecognitionResult)=>void)|null; onerror:((e:{error:string})=>void)|null; onend:(()=>void)|null; start:()=>void; stop:()=>void };
@@ -21,9 +23,10 @@ function App(){
  const t=strings(language);
  const serverPreferenceApplied=useRef(false);
  // Screens share this App state, so an active symptom conversation survives navigation.
- const [screen,setScreen]=useState<'today'|'profile'>('today');
+ const [screen,setScreen]=useState<'today'|'prescriptions'|'profile'>('today');
  const [nextAppointment,setNextAppointment]=useState<Item|null|undefined>(undefined);
  const p=profileStrings(language);
+ const rxs=rxStrings(language);
  const [question,setQuestion]=useState('');
  const [busy,setBusy]=useState(false);
  const [listening,setListening]=useState(false);
@@ -127,8 +130,9 @@ function App(){
  return <div className="shell" lang={language}>
   <header><div className="logo">aara<span>.</span></div><span className="tag">{t.tag}</span></header>
   <div className="demo">{t.demoBanner}</div>
-  <nav className="screens" aria-label="Aara">{(['today','profile'] as const).map(s=><button key={s} aria-current={screen===s?'page':undefined} className={screen===s?'selected':''} onClick={()=>setScreen(s)}>{s==='today'?p.navToday:p.navProfile}</button>)}</nav>
-  {screen==='profile'?<ProfileScreen language={language} conversationActive={active} onBackToConversation={()=>setScreen('today')} onSaved={d=>setNextAppointment(d.nextAppointment)}/>:<>
+  <nav className="screens" aria-label="Aara">{(['today','prescriptions','profile'] as const).map(s=><button key={s} aria-current={screen===s?'page':undefined} className={screen===s?'selected':''} onClick={()=>setScreen(s)}>{s==='today'?p.navToday:s==='prescriptions'?rxs.nav:p.navProfile}</button>)}</nav>
+  {screen==='prescriptions'?<PrescriptionScreen language={language} onScheduleChanged={()=>{refresh().catch(e=>setError(String(e)));}} onOpenToday={()=>setScreen('today')}/>
+  :screen==='profile'?<ProfileScreen language={language} conversationActive={active} onBackToConversation={()=>setScreen('today')} onSaved={d=>setNextAppointment(d.nextAppointment)}/>:<>
   <section className="intro"><p className="eyebrow">{t.eyebrow}</p><h1>{t.greeting(patientName(record?.patient,language))}</h1><p>{t.introSub}</p></section>
   <section className="voice card">
     <div className="label">{t.assistantLabel}</div><h2>{t.askHeading}</h2>
@@ -160,7 +164,7 @@ function App(){
   </section>
   {error&&<div className="error" role="alert">{error}</div>}
   <section><div className="sectionTitle"><h2>{t.scheduleTitle}</h2><span>{t.verifiedSample}</span></div>
-   <div className="medList">{record?.medications.map(m=><div className="med card" key={m.id}><div className="time">{formatTime(m.time)}</div><div className="medBody"><strong>{m.name} {m.strength}</strong><small>{instructionFor(m,language)}</small><span className={'status '+(m.confirmed_at?'taken':'')}>{m.confirmed_at?t.patientConfirmed:t.awaitingConfirmation}</span></div>{!m.confirmed_at&&<button className="smallButton" onClick={()=>setConfirmation(m.id)}>{t.iTookThis}</button>}</div>)}</div>
+   <div className="medList">{record?.medications.map(m=><div className="med card" key={m.id}><div className="time">{formatTime(m.time)}</div><div className="medBody"><strong>{m.name} {m.strength}</strong><small>{instructionFor(m,language)||rxs.notRecorded}</small><span className={'chip rx-'+(m.verification==='patient_confirmed'?'patient_confirmed':'verified')}>{medSourceLabel(m.verification,rxs)}</span><span className={'status '+(m.confirmed_at?'taken':'')}>{m.confirmed_at?t.patientConfirmed:t.awaitingConfirmation}</span></div>{!m.confirmed_at&&<button className="smallButton" onClick={()=>setConfirmation(m.id)}>{t.iTookThis}</button>}</div>)}</div>
   </section>
   <section className="care card"><div className="label">{t.followUpLabel}</div>
    {nextAppointment===undefined?null:nextAppointment?<><h3>{localized(nextAppointment,'purpose',language)??p.nextAppointment}</h3>

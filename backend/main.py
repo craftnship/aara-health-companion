@@ -1,4 +1,5 @@
 """Aara: deterministic, synthetic healthcare demo; no medical diagnosis."""
+import hashlib
 import json
 import logging
 import os
@@ -10,12 +11,14 @@ from pathlib import Path
 from typing import Literal, Optional
 from zoneinfo import ZoneInfo
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request, Response
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 import config
 import conversation as conv
 import health_profile as hp
+import prescriptions as rx
+import schedule
 
 app = FastAPI(title="Aara Demo API", version="0.1.0")
 logger = logging.getLogger("uvicorn.error")
@@ -39,6 +42,13 @@ SOURCE = "synthetic verified schedule / scripted safety flows"
 SOURCE_TA = "இந்தத் தகவல் சரிபார்க்கப்பட்ட மாதிரி மருந்து அட்டவணையிலிருந்து எடுக்கப்பட்டது."
 SOURCE_EN = "This is from the verified synthetic demo schedule."
 SOURCE_HI = "यह जानकारी सत्यापित नमूना दवा-सूची से ली गई है।"
+# Medicines added from a prescription the patient reviewed: never described as verified.
+SOURCE_PATIENT_CONFIRMED = {
+    "ta": "இந்த மருந்து நீங்கள் உறுதிப்படுத்திய மருந்துச்சீட்டிலிருந்து சேர்க்கப்பட்டது; மருத்துவர் இதைச் சரிபார்க்கவில்லை.",
+    "hi": "यह दवा आपके द्वारा पुष्टि किए गए पर्चे से जोड़ी गई है; डॉक्टर ने इसे सत्यापित नहीं किया है।",
+    "en": "This medicine comes from a prescription you confirmed; it has not been verified by a clinician.",
+}
+INSTRUCTIONS_NOT_RECORDED = {"ta": "வழிமுறைகள் பதிவு செய்யப்படவில்லை.", "hi": "निर्देश दर्ज नहीं हैं।", "en": "Instructions not recorded."}
 CONVERSATION_SOURCE = "predefined rule-based symptom flow (prototype; not a clinically validated triage system)"
 ACTIVE_CONVERSATION_WINDOW = timedelta(minutes=30)
 LIMITATIONS = ("Rule-based keyword prototype covering a few Tamil, Tanglish, Hindi, Hinglish and English phrasings for dizziness and headache. "
@@ -196,6 +206,8 @@ def db():
         conn.execute("CREATE TABLE IF NOT EXISTS confirmations (id INTEGER PRIMARY KEY AUTOINCREMENT, medicine_id TEXT NOT NULL, local_date TEXT NOT NULL, confirmed_at TEXT NOT NULL, UNIQUE(medicine_id,local_date))")
         conn.execute("CREATE TABLE IF NOT EXISTS conversations (id TEXT PRIMARY KEY, patient_id TEXT NOT NULL, status TEXT NOT NULL, state TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL)")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_conversations_patient_status ON conversations (patient_id, status, updated_at)")
+        schedule.create_tables(conn)
+        rx.create_tables(conn)
         conn.execute("CREATE TABLE IF NOT EXISTS patient_profile (patient_id TEXT PRIMARY KEY, profile TEXT NOT NULL, updated_at TEXT NOT NULL)")
         conn.execute("CREATE TABLE IF NOT EXISTS patient_preferences (patient_id TEXT PRIMARY KEY, language TEXT NOT NULL, updated_at TEXT NOT NULL)")
         conn.execute("CREATE TABLE IF NOT EXISTS symptom_summaries (id INTEGER PRIMARY KEY AUTOINCREMENT, conversation_id TEXT NOT NULL UNIQUE, patient_id TEXT NOT NULL, summary TEXT NOT NULL, created_at TEXT NOT NULL)")
@@ -210,6 +222,7 @@ def initialize():
     # so a fresh volume is immediately usable without any seed step, .env file or API key.
     with db() as conn:
         _load_profile(conn)  # seeds the synthetic health profile on a fresh volume
+        schedule.seed_baseline(conn, PATIENT["id"], MEDICATIONS, datetime.now(TZ).isoformat())  # seeds the synthetic schedule once
         conn.commit()
     logger.info(config.startup_summary())
     logger.info("Synthetic demo data ready: patient=%s, medications=%d, database=%s", PATIENT["id"], len(MEDICATIONS), DB_PATH)
@@ -219,7 +232,7 @@ def _database_ready():
     try:
         with db() as conn:
             tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-        return {"confirmations", "conversations", "symptom_summaries", "patient_profile"} <= tables
+        return {"confirmations", "conversations", "symptom_summaries", "patient_profile", "medications", "prescriptions"} <= tables
     except (sqlite3.Error, OSError):
         return False
 
@@ -229,7 +242,25 @@ def health():
     ready = _database_ready()
     return {"status": "ok" if ready else "degraded", "mode": "synthetic-demo", "api_key_required": False,
             "database": "ready" if ready else "unavailable",
-            "demoData": {"patient": PATIENT["id"], "medications": len(MEDICATIONS), "synthetic": True}}
+            "demoData": {"patient": PATIENT["id"], "medications": len(MEDICATIONS), "synthetic": True,
+                         "activeMedications": _active_count() if ready else None}}
+
+
+def _active_count():
+    with db() as conn:
+        return len(_active_meds(conn))
+
+
+def _active_meds(conn):
+    """The current active schedule (seeded from the synthetic baseline on first use)."""
+    if schedule.seed_baseline(conn, PATIENT["id"], MEDICATIONS, datetime.now(TZ).isoformat()):
+        conn.commit()
+    return schedule.medicines(conn, PATIENT["id"])
+
+
+def _upload_dir():
+    # Next to the SQLite database, i.e. inside the existing /data volume in Docker.
+    return Path(os.getenv("AARA_UPLOAD_DIR") or Path(DB_PATH).parent / "prescriptions")
 
 
 @app.get("/api/features")
@@ -347,14 +378,183 @@ def reset_profile(payload: Optional[ProfileReset] = None):
         return _profile_payload(conn, now)
 
 
+def _rx_call(fn):
+    """Run a prescription operation and map its safe errors to HTTP responses."""
+    try:
+        return fn()
+    except rx.RxError as exc:
+        raise HTTPException(exc.status, exc.message)
+
+
+@app.get("/api/prescriptions")
+def list_prescriptions():
+    with db() as conn:
+        return {"prescriptions": rx.list_all(conn, PATIENT["id"]), "maxUploadBytes": rx.MAX_UPLOAD_BYTES,
+                "acceptedTypes": ["application/pdf", "image/jpeg", "image/png"],
+                "notice": "Prescriptions are documents only. Aara does not read them automatically; every line must be reviewed "
+                          "and confirmed by the patient, and patient confirmation is not clinician verification."}
+
+
+@app.post("/api/prescriptions/demo")
+def create_demo_prescription():
+    """The predefined synthetic demo prescription (no OCR: its candidate lines are fixed demo data)."""
+    now = datetime.now(TZ)
+    with db() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        _active_meds(conn)
+        rx_id, created = rx.create_demo(conn, PATIENT["id"], now.isoformat())
+        conn.commit()
+        return {"created": created, "prescription": rx.detail(conn, rx_id, PATIENT["id"])}
+
+
+@app.post("/api/prescriptions/upload")
+async def upload_prescription(request: Request, filename: str, prescribedDate: Optional[str] = None,
+                              clinicianName: Optional[str] = None, clinicianRegistration: Optional[str] = None):
+    """Raw-body upload of one PDF/JPG/PNG (max 5 MB). Stored as a document only: no candidate lines are created."""
+    meta = _rx_call(lambda: _validated_meta(prescribedDate, clinicianName, clinicianRegistration))
+    data = bytearray()
+    async for chunk in request.stream():
+        data.extend(chunk)
+        if len(data) > rx.MAX_UPLOAD_BYTES:
+            raise HTTPException(413, "The file is larger than 5 MB")
+    ext = _rx_call(lambda: rx.validate_upload(filename, request.headers.get("content-type", ""), bytes(data)))
+    now = datetime.now(TZ)
+    stored = rx.store_file(_upload_dir(), ext, bytes(data))
+    file_meta = {"file_name": rx.safe_display_name(filename), "stored_name": stored, "content_type": rx.STORED_TYPE[ext],
+                 "size_bytes": len(data), "sha256": hashlib.sha256(data).hexdigest()}
+    with db() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        rx_id = rx.create(conn, PATIENT["id"], now.isoformat(), title="Uploaded prescription", kind="upload",
+                          prescribed_date=meta.prescribedDate, clinician_name=meta.clinicianName,
+                          clinician_registration=meta.clinicianRegistration, file_meta=file_meta)
+        conn.commit()
+        return {"prescription": rx.detail(conn, rx_id, PATIENT["id"])}
+
+
+def _validated_meta(date_, name, registration):
+    try:
+        return rx.RxMeta(prescribedDate=date_, clinicianName=name, clinicianRegistration=registration)
+    except ValidationError as exc:
+        raise rx.RxError(422, "; ".join(e["msg"] for e in exc.errors()))
+
+
+@app.get("/api/prescriptions/{rx_id}")
+def get_prescription(rx_id: str):
+    with db() as conn:
+        return _rx_call(lambda: rx.detail(conn, rx_id, PATIENT["id"]))
+
+
+@app.get("/api/prescriptions/{rx_id}/file")
+def get_prescription_file(rx_id: str):
+    with db() as conn:
+        row = conn.execute("SELECT stored_name, content_type, file_name FROM prescriptions WHERE id=? AND patient_id=?",
+                           (rx_id, PATIENT["id"])).fetchone()
+    path = rx.file_path(_upload_dir(), row[0]) if row and row[0] else None
+    if not path:
+        raise HTTPException(404, "No document for this prescription")
+    safe_name = re.sub(r"[^A-Za-z0-9._ -]", "_", row[2] or "prescription")
+    return Response(path.read_bytes(), media_type=row[1], headers={
+        "Content-Disposition": f'inline; filename="{safe_name}"', "X-Content-Type-Options": "nosniff",
+        "Content-Security-Policy": "default-src 'none'; img-src 'self'; style-src 'unsafe-inline'; sandbox", "Cache-Control": "no-store"})
+
+
+def _rx_write(rx_id, fn):
+    now = datetime.now(TZ)
+    with db() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        _rx_call(lambda: fn(conn, now.isoformat()))
+        conn.commit()
+        return _rx_call(lambda: rx.detail(conn, rx_id, PATIENT["id"]))
+
+
+@app.put("/api/prescriptions/{rx_id}")
+def update_prescription(rx_id: str, payload: rx.RxMeta):
+    return _rx_write(rx_id, lambda conn, ts: rx.update_meta(conn, rx_id, PATIENT["id"], payload, ts))
+
+
+@app.post("/api/prescriptions/{rx_id}/items")
+def add_prescription_item(rx_id: str, payload: rx.ItemNew):
+    return _rx_write(rx_id, lambda conn, ts: rx.add_item(conn, rx_id, PATIENT["id"], payload, ts))
+
+
+@app.put("/api/prescriptions/{rx_id}/items/{item_id}")
+def edit_prescription_item(rx_id: str, item_id: str, payload: rx.ItemEdit):
+    return _rx_write(rx_id, lambda conn, ts: rx.edit_item(conn, rx_id, item_id, PATIENT["id"], payload, ts))
+
+
+class Activation(BaseModel):
+    confirm: bool = False
+    planToken: str = Field(default="", max_length=64)
+    # The patient acknowledges this is not clinical approval: real treatment changes need the prescribing clinician.
+    acknowledgeClinicianConfirmation: bool = False
+
+
+@app.post("/api/prescriptions/{rx_id}/activate")
+def activate_prescription(rx_id: str, payload: Activation):
+    """Apply the reviewed plan. Needs confirm=true and the current planToken; safe to repeat."""
+    if not payload.confirm:
+        raise HTTPException(400, "Activation needs explicit confirmation of the reviewed changes")
+    if not payload.acknowledgeClinicianConfirmation:
+        raise HTTPException(400, "Acknowledge that this is not clinical approval and that real treatment changes must be "
+                                 "confirmed with the prescribing clinician")
+    now = datetime.now(TZ)
+    with db() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        _active_meds(conn)
+        result = _rx_call(lambda: rx.activate(conn, rx_id, PATIENT["id"], payload.planToken, now.isoformat()))
+        conn.commit()
+        return {"result": result, "prescription": rx.detail(conn, rx_id, PATIENT["id"])}
+
+
+class Confirmed(BaseModel):
+    confirm: bool = False
+
+
+@app.post("/api/prescriptions/{rx_id}/reject")
+def reject_prescription(rx_id: str, payload: Confirmed):
+    if not payload.confirm:
+        raise HTTPException(400, "Rejecting a prescription needs explicit confirmation")
+    return _rx_write(rx_id, lambda conn, ts: rx.reject(conn, rx_id, PATIENT["id"], ts))
+
+
+@app.get("/api/medications/history")
+def medication_history():
+    with db() as conn:
+        return {"history": schedule.history(conn)}
+
+
+@app.post("/api/demo/reset-medications")
+def reset_demo_medications(payload: Optional[Confirmed] = None):
+    """DEMO ONLY: restore the synthetic baseline schedule and remove all prescriptions and uploaded files.
+    Dose confirmations, the health profile and symptom conversations are not touched."""
+    if not (payload and payload.confirm):
+        raise HTTPException(400, "Demo-only reset replaces the schedule and removes prescriptions; resend with {\"confirm\": true}")
+    now = datetime.now(TZ)
+    with db() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        files = rx.stored_files(conn, PATIENT["id"])
+        removed = conn.execute("SELECT COUNT(*) FROM prescriptions WHERE patient_id=?", (PATIENT["id"],)).fetchone()[0]
+        rx.delete_all(conn, PATIENT["id"])
+        schedule.reset_to_baseline(conn, PATIENT["id"], MEDICATIONS, now.isoformat())
+        conn.commit()
+    for name in files:
+        path = rx.file_path(_upload_dir(), name)
+        if path:
+            path.unlink(missing_ok=True)
+    return {"status": "reset", "prescriptionsRemoved": removed}
+
+
 @app.get("/api/medications")
 def medications():
     now = datetime.now(TZ)
     with db() as conn:
         confirmed = _confirmed_today(conn, now)
         patient_view = _patient_view(conn)
+        active = _active_meds(conn)
+        discontinued = schedule.medicines(conn, PATIENT["id"], status="discontinued")
     return {"patient": patient_view, "date": now.date().isoformat(), "timezone": "Asia/Kolkata",
-            "medications": [{**med, "confirmed_at": confirmed.get(med["id"])} for med in MEDICATIONS]}
+            "medications": [{**med, "confirmed_at": confirmed.get(med["id"])} for med in active],
+            "discontinuedMedications": [{**med, "confirmed_at": confirmed.get(med["id"])} for med in discontinued]}
 
 class Question(BaseModel):
     model_config = ConfigDict(populate_by_name=True)
@@ -383,14 +583,35 @@ class Confirmation(BaseModel):
     explicitly_confirmed: bool = False
 
 
-def nearest_medication(now=None):
+def nearest_medication(now=None, meds=None):
     now = now or datetime.now(TZ)
+    meds = sorted(MEDICATIONS if meds is None else meds, key=lambda m: m["time"])
+    if not meds:
+        return None, None
     # Show the next upcoming medicine today; after the last dose show tomorrow's first.
     now_clock = now.strftime("%H:%M")
-    for med in MEDICATIONS:
+    for med in meds:
         if med["time"] >= now_clock:
             return med, "today"
-    return MEDICATIONS[0], "tomorrow"
+    return meds[0], "tomorrow"
+
+
+def _is_patient_confirmed(med):
+    return med.get("verification") == schedule.PATIENT_CONFIRMED
+
+
+def _med_source(med, lang):
+    if _is_patient_confirmed(med):
+        return SOURCE_PATIENT_CONFIRMED[lang]
+    return {"ta": SOURCE_TA, "hi": SOURCE_HI, "en": SOURCE_EN}[lang]
+
+
+def _instruction(med, lang):
+    """Recorded instruction (translation if recorded), or an explicit "not recorded"."""
+    text = (med.get(f"instruction_{lang}") if lang in ("ta", "hi") else None) or med.get("instruction")
+    if not text:
+        return INSTRUCTIONS_NOT_RECORDED[lang]
+    return text if lang != "en" else f"{text}."
 
 
 def medication_details(med, day, now):
@@ -400,7 +621,9 @@ def medication_details(med, day, now):
             "time_name_ta": tamil_time_period(hour), "day": day, "date": dose_date.isoformat(),
             "time_name_hi": hindi_time_period(hour), "weekday_ta": TA_WEEKDAYS[dose_date.weekday()],
             "weekday_hi": HI_WEEKDAYS[dose_date.weekday()], "weekday_en": dose_date.strftime("%A"),
-            "instruction": med["instruction"], "verified": med["verified"], "source": SOURCE}
+            "instruction": med.get("instruction"), "verified": med.get("verified", True),
+            "source": "patient-confirmed prescription (not clinician-verified)" if _is_patient_confirmed(med) else SOURCE,
+            "verification": med.get("verification", schedule.SYNTHETIC_VERIFIED), "prescriptionId": med.get("prescription_id")}
 
 
 CONFIRMED_NOTE = {"ta": "இதை இன்று எடுத்ததாக நீங்கள் ஏற்கனவே உறுதிப்படுத்தியுள்ளீர்கள். ",
@@ -421,7 +644,7 @@ def tamil_medication_response(med, day, now=None, style="friendly", confirmed=Fa
                     "அதை {time} எடுத்துக்கொள்ள வேண்டும். {instruction} {confirmed}{source} "
                     "உங்களை கவனித்துக்கொள்ளுங்கள்!")
     common = {"patient": PATIENT["name_ta"], "day": day_phrase, "name": med["name"],
-              "instruction": med["instruction_ta"], "source": SOURCE_TA, "confirmed": CONFIRMED_NOTE["ta"] if confirmed else ""}
+              "instruction": _instruction(med, "ta"), "source": _med_source(med, "ta"), "confirmed": CONFIRMED_NOTE["ta"] if confirmed else ""}
     display = template.format(**common, strength=med["strength"], time=tamil_time_display(med["time"]))
     speech = template.format(**common, strength=tamil_strength_spoken(med["strength"]), time=tamil_time_spoken(med["time"]))
     return display, speech
@@ -433,8 +656,9 @@ def english_medication_response(med, day, now=None, confirmed=False):
     info = medication_details(med, day, now)
     when = f"{day}, {info['weekday_en']}"
     note = CONFIRMED_NOTE["en"] if confirmed else ""
-    display = f"Your next scheduled medicine is {med['name']} {med['strength']} at {med['time']} {when}. {med['instruction']}. {note}{SOURCE_EN}"
-    speech = f"Your next scheduled medicine is {med['name']} {med['strength']} at {english_time_spoken(med['time'])} {when}. {med['instruction']}. {note}{SOURCE_EN}"
+    instruction, source = _instruction(med, "en"), _med_source(med, "en")
+    display = f"Your next scheduled medicine is {med['name']} {med['strength']} at {med['time']} {when}. {instruction} {note}{source}"
+    speech = f"Your next scheduled medicine is {med['name']} {med['strength']} at {english_time_spoken(med['time'])} {when}. {instruction} {note}{source}"
     return display, speech
 
 
@@ -448,15 +672,16 @@ def hindi_medication_response(med, day, now=None, style="friendly", confirmed=Fa
     else:
         template = ("नमस्ते {patient} जी! {day}। आपकी अगली दवाई {name} {strength} है। "
                     "इसे {time} लेना है। {instruction} {confirmed}{source} अपना ध्यान रखिए!")
-    common = {"patient": PATIENT["name_hi"], "day": day_phrase, "name": med["name"], "instruction": med["instruction_hi"],
-              "source": SOURCE_HI, "confirmed": CONFIRMED_NOTE["hi"] if confirmed else ""}
+    common = {"patient": PATIENT["name_hi"], "day": day_phrase, "name": med["name"], "instruction": _instruction(med, "hi"),
+              "source": _med_source(med, "hi"), "confirmed": CONFIRMED_NOTE["hi"] if confirmed else ""}
     display = template.format(**common, strength=med["strength"], time=hindi_time_display(med["time"]))
     speech = template.format(**common, strength=hindi_strength_spoken(med["strength"]), time=hindi_time_spoken(med["time"]))
     return display, speech
 
 
-def medication_list_response(lang, confirmed):
-    """All of today's medicines with their verified time, dose and today's confirmation state."""
+def medication_list_response(lang, confirmed, meds=None):
+    """All of today's active medicines with their recorded time, dose, source and today's confirmation state."""
+    meds = sorted(MEDICATIONS if meds is None else meds, key=lambda m: m["time"])
     status = {"ta": ("இன்று எடுத்ததாக உறுதிப்படுத்தப்பட்டது", "இன்னும் உறுதிப்படுத்தப்படவில்லை"),
               "hi": ("आज लेने की पुष्टि हो चुकी है", "अभी पुष्टि नहीं हुई है"),
               "en": ("confirmed taken today", "not yet confirmed")}[lang]
@@ -466,18 +691,64 @@ def medication_list_response(lang, confirmed):
 
     def items(spoken):
         out = []
-        for med in MEDICATIONS:
+        for med in meds:
             t = time_fmt[1 if spoken else 0](med["time"])
             strength = unit_fmt(med["strength"]) if spoken else med["strength"]
             state = status[0] if med["id"] in confirmed else status[1]
+            if _is_patient_confirmed(med):
+                state += PC_TAG[lang]
             out.append(f"{med['name']} {strength} at {t} — {state}" if lang == "en" else f"{t} {med['name']} {strength} — {state}")
         return "; ".join(out)
+
+    if not meds:
+        empty = {"ta": f"{PATIENT['name_ta']} அம்மா, உங்கள் செயலில் உள்ள அட்டவணையில் எந்த மருந்தும் இல்லை.",
+                 "hi": f"{PATIENT['name_hi']} जी, आपकी सक्रिय दवा-सूची में कोई दवा नहीं है।",
+                 "en": "There are no medicines in your active schedule."}[lang]
+        return empty, empty
 
     head = {"ta": f"வணக்கம் {PATIENT['name_ta']} அம்மா! இன்று உங்கள் மருந்துகள்: ",
             "hi": f"नमस्ते {PATIENT['name_hi']} जी! आज आपकी दवाइयाँ ये हैं: ",
             "en": "Here are your medicines for today: "}[lang]
-    end = {"ta": ". " + SOURCE_TA, "hi": "। " + SOURCE_HI, "en": ". " + SOURCE_EN}[lang]
+    source = {"ta": SOURCE_TA, "hi": SOURCE_HI, "en": SOURCE_EN}[lang]
+    if any(_is_patient_confirmed(m) for m in meds):
+        source = MIXED_SOURCE[lang]
+    end = {"ta": ". ", "hi": "। ", "en": ". "}[lang] + source
     return head + items(False) + end, head + items(True) + end
+
+
+PC_TAG = {"ta": " (நீங்கள் உறுதிப்படுத்தியது; மருத்துவர் சரிபார்க்கவில்லை)", "hi": " (आपके द्वारा पुष्टि; डॉक्टर द्वारा सत्यापित नहीं)",
+          "en": " (patient-confirmed, not clinician-verified)"}
+MIXED_SOURCE = {
+    "ta": "இந்த அட்டவணை மாதிரி அட்டவணையையும் நீங்கள் உறுதிப்படுத்திய மருந்துச்சீட்டையும் அடிப்படையாகக் கொண்டது; மருந்துச்சீட்டு மருந்துகளை மருத்துவர் சரிபார்க்கவில்லை.",
+    "hi": "यह सूची नमूना दवा-सूची और आपके द्वारा पुष्टि किए गए पर्चे पर आधारित है; पर्चे वाली दवाओं को डॉक्टर ने सत्यापित नहीं किया है।",
+    "en": "This schedule combines the synthetic demo schedule and a prescription you confirmed; prescription medicines are not clinician-verified.",
+}
+
+
+def medication_detail_response(med, lang, confirmed_at=None):
+    """Timing and instructions for one named active medicine."""
+    t_disp = {"ta": tamil_time_display, "hi": hindi_time_display, "en": lambda c: c}[lang]
+    t_spk = {"ta": tamil_time_spoken, "hi": hindi_time_spoken, "en": english_time_spoken}[lang]
+    unit = {"ta": tamil_strength_spoken, "hi": hindi_strength_spoken, "en": lambda x: x}[lang]
+    note = CONFIRMED_NOTE[lang] if confirmed_at else ""
+
+    def build(spoken):
+        time_text = (t_spk if spoken else t_disp)(med["time"])
+        strength = unit(med["strength"]) if spoken else med["strength"]
+        if lang == "ta":
+            return (f"{PATIENT['name_ta']} அம்மா, {med['name']} {strength} மருந்தை தினமும் {time_text} எடுத்துக்கொள்ள வேண்டும். "
+                    f"{_instruction(med, 'ta')} {note}{_med_source(med, 'ta')}")
+        if lang == "hi":
+            return (f"{PATIENT['name_hi']} जी, {med['name']} {strength} रोज़ {time_text} लेनी है। "
+                    f"{_instruction(med, 'hi')} {note}{_med_source(med, 'hi')}")
+        return f"Take {med['name']} {strength} daily at {time_text}. {_instruction(med, 'en')} {note}{_med_source(med, 'en')}"
+    return build(False), build(True)
+
+
+def discontinued_detail_response(med, lang):
+    return {"ta": f"{med['name']} இப்போது உங்கள் செயலில் உள்ள அட்டவணையில் இல்லை; நீங்கள் உறுதிப்படுத்திய மருந்துச்சீட்டில் நிறுத்தப்பட்டது. சந்தேகம் இருந்தால் உங்கள் மருத்துவரிடம் கேளுங்கள்.",
+            "hi": f"{med['name']} अब आपकी सक्रिय दवा-सूची में नहीं है; आपके द्वारा पुष्टि किए गए पर्चे में इसे बंद दिखाया गया था। कोई शंका हो तो अपने डॉक्टर से पूछिए।",
+            "en": f"{med['name']} is no longer in your active schedule; it was marked as stopped on a prescription you confirmed. If you are unsure, please ask your doctor."}[lang]
 
 
 MEDICATION_LIST_PATTERNS = [
@@ -485,7 +756,8 @@ MEDICATION_LIST_PATTERNS = [
     r"\bkaun\s*-?\s*kaun", r"\bkaun\s*si\s*dawa", r"\b(?:saari|sabhi|sab)\s*dawa",
     r"என்னென்ன\s*(?:மாத்திரை|மருந்து)", r"என்ன\s*என்ன\s*(?:மாத்திரை|மருந்து)", r"எல்லா\s*(?:மாத்திரை|மருந்து)", r"\bennenna\b",
     r"\b(?:which|what|all)\s+(?:of\s+)?(?:my\s+)?(?:medicines|medications|tablets|pills)\b", r"\b(?:medicine|medication)\s+list\b",
-    r"\blist\s+(?:of\s+)?(?:my\s+)?(?:medicines|medications)\b",
+    r"\blist\s+(?:of\s+)?(?:my\s+)?(?:medicines|medications)\b", r"\btoday'?s\s+(?:medicines|medications|tablets|pills)\b",
+    r"இன்றைய\s*(?:மருந்து|மாத்திரை)", r"आज\s*की\s*(?:दवा|गोली)",
 ]
 TOOK_PATTERNS = [r"\btook\b", r"\btaken\b", r"saapten", r"சாப்பிட்ட", r"eduthuten", r"எடுத்தேன்",
                  r"(?:ले|खा)\s*(?:ली|लिया|लिये|लिए|चुकी|चुका)(?!ज)", r"\b(?:le|kha)\s*(?:li|liya|liye|chuki|chuka)\b"]
@@ -512,14 +784,25 @@ def _patient_name(lang):
     return {"ta": PATIENT["name_ta"], "hi": PATIENT["name_hi"]}.get(lang, PATIENT["name"].split(" ")[0])
 
 
-def answer(question, language="ta-IN", now=None, style="friendly", confirmed=None, profile=None):
+def answer(question, language="ta-IN", now=None, style="friendly", confirmed=None, profile=None, medications=None, discontinued=None):
     now = now or datetime.now(TZ)
-    result = _answer(question, language, now, style, confirmed or {}, profile if profile is not None else hp.default_profile())
+    result = _answer(question, language, now, style, confirmed or {}, profile if profile is not None else hp.default_profile(),
+                     MEDICATIONS if medications is None else medications, discontinued or [])
     result.setdefault("speech", result["reply"])
     return result
 
 
-def _answer(question, language, now, style, confirmed, profile):
+def _mentioned_medicine(q, meds):
+    """An active (or discontinued) medicine named in the question, by recorded name or recorded Tamil/Hindi name."""
+    for med in meds:
+        for name in (med.get("name"), med.get("name_ta"), med.get("name_hi")):
+            for variant in {name, re.sub(r"\s*\([^)]*\)", "", name or "")}:
+                if variant and len(variant) >= 3 and conv.normalize(variant) in q:
+                    return med
+    return None
+
+
+def _answer(question, language, now, style, confirmed, profile, meds, discontinued):
     q = conv.normalize(question)
     lang = conv._lang(language)
     # Emergency warning signs are checked first, with predefined negation-aware rules (no LLM).
@@ -538,17 +821,31 @@ def _answer(question, language, now, style, confirmed, profile):
         # Stateless preview of the first question; /api/ask persists it as a conversation.
         state, reply = conv.start(PATIENT, language, now, text=question)
         return {"intent": "symptom", "symptom": state["symptom"], "reply": reply.reply, "speech": reply.speech, "safety": "follow_up"}
-    if conv.is_med_change_or_cause_question(question) and any(s in q for s in MEDICINE_WORDS):
+    named = _mentioned_medicine(q, meds)
+    stopped = None if named else _mentioned_medicine(q, discontinued)
+    # "When should I take Metformin?" asks for the recorded timing; "Should I stop Metformin?" stays a safety reply.
+    timing_question = bool((named or stopped) and re.search(r"\b(?:when|what\s+time)\b|எப்போ|எத்தனை\s*மணி|कब|किस\s*समय|\beppo\b|\bkab\b", q))
+    if not timing_question and conv.is_med_change_or_cause_question(question) and (any(s in q for s in MEDICINE_WORDS) or named or stopped):
         return {"intent": "medication_safety", "reply": conv.msg("no_cause", lang, PATIENT), "safety": "normal"}
     if any(re.search(p, q) for p in TOOK_PATTERNS):
         return {"intent": "confirm_request", "reply": REPLIES["confirm_request"][lang], "safety": "normal"}
     if any(re.search(p, q) for p in MEDICATION_LIST_PATTERNS):
-        display, speech = medication_list_response(lang, confirmed)
+        display, speech = medication_list_response(lang, confirmed, meds)
         return {"intent": "medication_list", "reply": display, "speech": speech, "safety": "normal",
                 "medications": [{"id": m["id"], "name": m["name"], "strength": m["strength"], "time": m["time"],
-                                 "confirmed_at": confirmed.get(m["id"])} for m in MEDICATIONS]}
+                                 "verification": m.get("verification", schedule.SYNTHETIC_VERIFIED),
+                                 "confirmed_at": confirmed.get(m["id"])} for m in sorted(meds, key=lambda m: m["time"])]}
+    if named:
+        display, speech = medication_detail_response(named, lang, confirmed.get(named["id"]))
+        return {"intent": "medication_detail", "medicine_id": named["id"], "reply": display, "speech": speech, "safety": "normal"}
+    if stopped:
+        text = discontinued_detail_response(stopped, lang)
+        return {"intent": "medication_detail", "medicine_id": stopped["id"], "reply": text, "speech": text, "safety": "normal"}
     if any(s in q for s in MEDICINE_WORDS):
-        med, day = nearest_medication(now)
+        med, day = nearest_medication(now, meds)
+        if not med:
+            text = medication_list_response(lang, confirmed, [])[0]
+            return {"intent": "next_medication", "medicine_id": None, "reply": text, "speech": text, "safety": "normal"}
         is_confirmed = day == "today" and med["id"] in confirmed
         if lang == "ta":
             display, speech = tamil_medication_response(med, day, now, style, confirmed=is_confirmed)
@@ -584,10 +881,11 @@ def _save_summary(conn, state, language, now):
     return summary
 
 
-def _medication_reply(text, language, confirmed=None, profile=None):
+def _medication_reply(text, language, confirmed=None, profile=None, meds=None, discontinued=None):
     """Side questions answered mid-conversation (medicines and saved profile); the conversation stage is unchanged."""
-    result = answer(text, language, confirmed=confirmed, profile=profile)
-    return result if result["intent"] in ("next_medication", "medication_list") or result["intent"].startswith("profile_") else None
+    result = answer(text, language, confirmed=confirmed, profile=profile, medications=meds, discontinued=discontinued)
+    side = ("next_medication", "medication_list", "medication_detail")
+    return result if result["intent"] in side or result["intent"].startswith("profile_") else None
 
 
 def _conversation_view(state):
@@ -635,7 +933,9 @@ def _active_or_error(conn, conversation_id):
 
 def _continue(conn, state, text, language, now):
     confirmed, (profile, _) = _confirmed_today(conn, now), _load_profile(conn)
-    reply = conv.step(state, text, language, PATIENT, now, medication_reply=lambda t, l: _medication_reply(t, l, confirmed, profile))
+    meds, stopped = _active_meds(conn), schedule.medicines(conn, PATIENT["id"], status="discontinued")
+    reply = conv.step(state, text, language, PATIENT, now,
+                      medication_reply=lambda t, l: _medication_reply(t, l, confirmed, profile, meds, stopped))
     summary = _save_summary(conn, state, language, now) if reply.extra.get("saveSummary") else None
     _save_conversation(conn, state)
     return _conversation_payload(state, reply, language, transcript=text, summary=summary)
@@ -652,7 +952,8 @@ def ask(payload: Question):
             conn.commit()
             return result
         response = answer(payload.text, payload.language, now, style=payload.style, confirmed=_confirmed_today(conn, now),
-                          profile=_load_profile(conn)[0])
+                          profile=_load_profile(conn)[0], medications=_active_meds(conn),
+                          discontinued=schedule.medicines(conn, PATIENT["id"], status="discontinued"))
         if response["intent"] == "unknown" and not state:
             # Safety net for voice clients that lost the id (e.g. a reply sent before the page restored it):
             # a short answer such as "அரை மணி நேரமா" belongs to the patient's recent active conversation.
@@ -775,9 +1076,13 @@ def reset_demo_conversations():
 
 @app.post("/api/confirm")
 def confirm(payload: Confirmation):
-    med = next((m for m in MEDICATIONS if m["id"] == payload.medicine_id), None)
+    with db() as conn:
+        _active_meds(conn)
+        med = schedule.get(conn, PATIENT["id"], payload.medicine_id)
     if not med:
         raise HTTPException(404, "Medicine not found")
+    if med["status"] != "active":
+        raise HTTPException(409, "This medicine is no longer in the active schedule")
     if not payload.explicitly_confirmed:
         raise HTTPException(400, "Explicit dose confirmation is required")
     now = datetime.now(TZ)

@@ -99,7 +99,7 @@ form{
 display:flex;
 gap:8px;
 margin-top:19px}
-input{
+input:not([type=checkbox]):not([type=radio]){
 flex:1;
 min-width:0;
 padding:13px;
@@ -196,12 +196,23 @@ inset:0;
 background:#10241fa1;
 display:grid;
 place-items:center;
-padding:20px}
+padding:max(16px,env(safe-area-inset-top)) 16px max(16px,env(safe-area-inset-bottom));
+overflow:hidden;
+z-index:50}
 .modal{
 background:white;
 width:min(430px,100%);
 border-radius:23px;
-padding:30px}
+padding:30px;
+max-height:calc(100vh - 32px);
+max-height:calc(100dvh - 32px);
+overflow-y:auto;
+overscroll-behavior:contain}
+.modal:focus{
+outline:none}
+.modal button:focus-visible{
+outline:3px solid #2b4f8f;
+outline-offset:2px}
 .modal p{
 line-height:1.6}
 .modal button{
@@ -489,3 +500,185 @@ border-radius:24px;
 padding:8px 14px;
 background:#fffaf0;
 cursor:pointer}
+.chip.rx-draft,.chip.rx-unverified,.chip.rx-d-pending{
+background:#fff4de;
+color:#7b6a31}
+.chip.rx-activated,.chip.rx-d-accepted,.chip.rx-verified{
+background:#e6f6ef;
+color:#138773}
+.chip.rx-patient_confirmed{
+background:#e8effc;
+color:#2b4f8f}
+.chip.rx-rejected,.chip.rx-d-rejected{
+background:#eef1f0;
+color:#647b76}
+.chip.rx-demo{
+background:#fff4de;
+color:#7b6a31;
+text-transform:uppercase;
+letter-spacing:.06em;
+font-size:11px}
+.chip.rx-add{
+background:#e6f6ef;
+color:#138773}
+.chip.rx-update{
+background:#e8effc;
+color:#2b4f8f}
+.chip.rx-discontinue{
+background:#fde3e0;
+color:#a3271b}
+.medBody .chip{
+align-self:flex-start;
+margin-top:4px}
+.rxItems{
+list-style:none;
+margin:0;
+padding:0;
+display:flex;
+flex-direction:column;
+gap:12px}
+.rxItem{
+border:1px solid #e4eeea;
+border-radius:16px;
+padding:12px 14px}
+.rxItem.decision-accepted{
+border-color:#9fd6c6}
+.rxItem.decision-rejected{
+opacity:.65}
+.rxItemHead{
+display:flex;
+flex-wrap:wrap;
+gap:8px;
+align-items:center;
+margin-bottom:8px}
+.missingBadge{
+background:#fde3e0;
+color:#a3271b;
+border-radius:10px;
+padding:2px 8px;
+font-size:12px;
+font-weight:700}
+.tag{
+color:#2b4f8f;
+font-weight:650}
+.rxPlanGrid{
+display:grid;
+grid-template-columns:repeat(auto-fit,minmax(220px,1fr));
+gap:14px;
+margin:12px 0}
+.rxPlanGrid h4{
+margin:0 0 6px}
+.rxPlanGrid ul{
+margin:0;
+padding-left:18px}
+.rxBlockers{
+background:#fff4de;
+color:#7b6a31;
+border-radius:12px;
+padding:10px 14px}
+.rxBlockers ul{
+margin:6px 0 0;
+padding-left:18px}
+.rxHelp,.muted{
+color:#647b76;
+font-size:13px}
+.rxRow{
+display:flex;
+justify-content:space-between;
+align-items:center;
+gap:10px;
+flex-wrap:wrap}
+.modalScroll{
+width:min(540px,100%);
+padding:0;
+scroll-padding-bottom:88px}
+.modalBody{
+padding:20px 22px 8px;
+text-align:left}
+.modalBody h2{
+font-size:20px;
+line-height:1.3;
+margin:0 0 12px}
+.modalBody .demoWarning{
+font-size:14px;
+padding:10px 12px;
+margin:0 0 12px}
+.modalNote{
+font-size:14px;
+line-height:1.5;
+margin:10px 0;
+color:#3e5a54}
+.rxSummary{
+display:grid;
+grid-template-columns:max-content 1fr;
+gap:4px 12px;
+margin:0;
+font-size:14px;
+text-align:left}
+.rxSummary dt{
+color:#647b76}
+.rxSummary dd{
+margin:0;
+font-weight:650}
+.acks{
+border:0;
+padding:0;
+margin:6px 0 0;
+display:flex;
+flex-direction:column;
+gap:8px}
+.ack{
+display:flex;
+gap:10px;
+align-items:flex-start;
+text-align:left;
+font-weight:650;
+font-size:14px;
+line-height:1.45;
+padding:10px 12px;
+border:1px solid #cfe5dc;
+border-radius:12px;
+background:#fbfdfc;
+cursor:pointer}
+.ack:has(input:checked){
+border-color:#138773;
+background:#e6f6ef}
+.ack input[type=checkbox]{
+flex:0 0 auto;
+width:22px;
+height:22px;
+margin:1px 0 0;
+padding:0;
+accent-color:#138773;
+cursor:pointer}
+.ack input[type=checkbox]:focus-visible{
+outline:3px solid #2b4f8f;
+outline-offset:2px}
+.modalActions{
+position:sticky;
+bottom:0;
+display:flex;
+flex-wrap:wrap;
+gap:10px;
+padding:12px 22px 16px;
+background:#fff;
+border-top:1px solid #e4eeea}
+.modalActions button{
+margin-top:0;
+flex:1 1 140px;
+width:auto;
+padding:13px}
+.demoWarning{
+background:#fde3e0;
+color:#7a1f15;
+border:2px solid #e2a29b;
+border-radius:14px;
+padding:12px 16px;
+text-align:left;
+margin:10px 0}
+.demoWarning p{
+margin:6px 0 0;
+line-height:1.5}
+.demoListNote{
+color:#a3271b;
+font-weight:650}

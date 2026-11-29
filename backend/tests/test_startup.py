@@ -34,7 +34,7 @@ def test_startup_initializes_fresh_database_without_env(fresh):
         assert fresh.exists()
         health = client.get("/api/health").json()
     assert health["status"] == "ok" and health["database"] == "ready" and health["api_key_required"] is False
-    assert health["demoData"] == {"patient": "meenakshi", "medications": 3, "synthetic": True}
+    assert health["demoData"] == {"patient": "meenakshi", "medications": 3, "synthetic": True, "activeMedications": 3}
 
 
 def test_health_reports_degraded_when_database_unavailable(tmp_path, monkeypatch):
@@ -194,3 +194,17 @@ def test_no_key_profile_seeded_on_fresh_volume(fresh):
         assert client.get("/api/health").json()["database"] == "ready"
         r = client.post("/api/ask", json={"text": "When is my next doctor appointment?", "language": "en-IN"}).json()
         assert r["intent"] == "profile_appointments" and r["mode"] == "no-key-demo"
+
+
+def test_nginx_allows_prescription_uploads_up_to_backend_limit():
+    import prescriptions
+    nginx = _read(FRONTEND / "nginx.conf")
+    m = re.search(r"client_max_body_size\s+(\d+)m;", nginx)
+    assert m and int(m.group(1)) * 1024 * 1024 > prescriptions.MAX_UPLOAD_BYTES
+
+
+def test_no_key_prescription_demo_on_fresh_volume(fresh):
+    with TestClient(app) as client:
+        d = client.post("/api/prescriptions/demo").json()["prescription"]
+        assert d["synthetic"] and d["status"] == "draft" and d["verification"] == "unverified"
+        assert client.get("/api/health").json()["database"] == "ready"
