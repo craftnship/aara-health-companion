@@ -2,10 +2,10 @@ import React, { useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import './style.css';
 import { speakAll, speechTextFor, type UtteranceLike } from './speech';
+import { answerLabel, applyAnswer, askBody, emptyView, isActive, restoreView, type Answer, type Conversation, type View } from './conversationUi';
 
 type Medicine = { id:string; name:string; strength:string; time:string; instruction:string; verified:boolean; confirmed_at:string|null };
 type MedicinesResponse = { patient:{ name:string; age:number; language:string }; medications:Medicine[]; date:string };
-type Answer = { intent:string; reply:string; speech?:string; language:string; safety:string; mode:string; source:string };
 type RecognitionResult = { results: ArrayLike<ArrayLike<{transcript:string}>> };
 type BrowserRecognition = { lang:string; onresult:((e:RecognitionResult)=>void)|null; onerror:((e:{error:string})=>void)|null; onend:(()=>void)|null; start:()=>void; stop:()=>void };
 type SpeechWindow = Window & { SpeechRecognition?:new()=>BrowserRecognition; webkitSpeechRecognition?:new()=>BrowserRecognition };
@@ -14,7 +14,6 @@ function App(){
  const [record,setRecord]=useState<MedicinesResponse|null>(null);
  const [language,setLanguage]=useState<'ta-IN'|'en-IN'>('ta-IN');
  const [question,setQuestion]=useState('');
- const [answer,setAnswer]=useState<Answer|null>(null);
  const [busy,setBusy]=useState(false);
  const [listening,setListening]=useState(false);
  const [error,setError]=useState('');
@@ -23,8 +22,26 @@ function App(){
  const [speaking,setSpeaking]=useState(false);
  // Hold utterances until they finish so the browser cannot garbage-collect them mid-speech.
  const utterancesRef=useRef<UtteranceLike[]>([]);
+ // Conversation state lives in SQLite on the backend; the browser only mirrors the latest copy.
+ const [view,setView]=useState<View>(emptyView);
+ const {conversation,summary,standalone:answer}=view;
+ // Read the latest conversation from a ref so voice callbacks created in an earlier render never send a stale id.
+ const conversationRef=useRef<Conversation|null>(null);
+ conversationRef.current=conversation;
+ const chatEndRef=useRef<HTMLDivElement|null>(null);
  const refresh=async()=>{const r=await fetch('/api/medications');if(!r.ok)throw new Error('Unable to load patient');setRecord(await r.json());};
- useEffect(()=>{refresh().catch(e=>setError(String(e)));return ()=>window.speechSynthesis?.cancel();},[]);
+ useEffect(()=>{
+  refresh().catch(e=>setError(String(e)));
+  // Restore an in-progress symptom conversation after a page reload.
+  fetch('/api/conversations/active').then(r=>r.ok?r.json():null).then(d=>setView(v=>restoreView(v,d))).catch(()=>{});
+  return ()=>window.speechSynthesis?.cancel();
+ },[]);
+ useEffect(()=>{chatEndRef.current?.scrollIntoView?.({behavior:'smooth',block:'nearest'});},[conversation?.turns.length]);
+ const post=async(url:string,body:unknown):Promise<Answer>=>{
+  const r=await fetch(url,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+  if(!r.ok){const detail=await r.json().catch(()=>null);throw Error(detail?.detail||'Assistant request failed');}
+  return r.json();
+ };
  const stopSpeaking=()=>{window.speechSynthesis?.cancel();utterancesRef.current=[];setSpeaking(false);};
  // Speak the complete answer, always in the language the answer was given in.
  const speak=async(text:string,lang:string)=>{
@@ -39,12 +56,36 @@ function App(){
    onDone:()=>{utterancesRef.current=[];setSpeaking(false);},
   });
  };
+ // Apply any assistant response and speak Aara's turn in the selected language.
+ const handle=(data:Answer)=>{
+  // Update the ref immediately so the very next voice answer carries the new conversation id,
+  // and use a functional update so a stale render's state can never overwrite the conversation.
+  if(data.conversationId&&data.conversation)conversationRef.current=data.conversation;
+  setView(v=>applyAnswer(v,data));
+  void speak(speechTextFor(data),data.language||language);
+ };
+ const run=async(fn:()=>Promise<Answer>)=>{
+  setError('');setBusy(true);
+  try{handle(await fn());}catch(e){setError(String(e));}finally{setBusy(false);}
+ };
  const ask=async(value=question)=>{
   if(!value.trim())return;
-  setError('');setBusy(true);setAnswer(null);
-  try {const r=await fetch('/api/ask',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({text:value,language})});if(!r.ok)throw Error('Assistant request failed');const data:Answer=await r.json();setAnswer(data);void speak(speechTextFor(data),data.language||language);}
-  catch(e){setError(String(e));}finally{setBusy(false);}
+  setQuestion('');
+  await run(()=>post('/api/ask',askBody(value,language,conversationRef.current)));
  };
+ const startSymptomCheck=()=>{void run(()=>post('/api/conversations',{language}));};
+ const repeatQuestion=()=>conversation&&void run(()=>post(`/api/conversations/${conversation.id}/repeat`,{language}));
+ const cancelConversation=()=>conversation&&void run(()=>post(`/api/conversations/${conversation.id}/cancel`,{language}));
+ const saveSummary=()=>conversation&&void run(()=>post(`/api/conversations/${conversation.id}/summary`,{language}));
+ const resetDemo=async()=>{
+  stopSpeaking();setError('');
+  try{const r=await fetch('/api/demo/reset-conversations',{method:'POST'});if(!r.ok)throw Error('Could not reset demo');conversationRef.current=null;setView(emptyView);}
+  catch(e){setError(String(e));}
+ };
+ const active=isActive(conversation);
+ const statusLabel:Record<Conversation['status'],string>=language==='ta-IN'
+  ?{active:'உரையாடல் நடக்கிறது',completed:'முடிந்தது',escalated:'அவசர உதவி தேவை',cancelled:'ரத்து செய்யப்பட்டது'}
+  :{active:'In progress',completed:'Completed',escalated:'Emergency advised',cancelled:'Cancelled'};
  const startListening=()=>{
   const w=window as SpeechWindow;const Speech=w.SpeechRecognition||w.webkitSpeechRecognition;
   if(!Speech){setError('Speech recognition is not supported in this browser. Type your question instead, or try supported Chrome speech features.');return;}
@@ -68,9 +109,28 @@ function App(){
     <p>Ask about your next medicine or tell Aara how you feel.</p>
     <div className="language"><button className={language==='ta-IN'?'selected':''} onClick={()=>setLanguage('ta-IN')}>தமிழ் · Tamil</button><button className={language==='en-IN'?'selected':''} onClick={()=>setLanguage('en-IN')}>English</button></div>
     <button className="mic" onClick={()=>{if(listening){recognition?.stop();setListening(false);}else startListening();}} aria-label={listening?'Stop listening':'Speak to Aara'}>{listening?'■ Stop listening':'🎙  Tap to speak'}</button>
-    <p className="hint">{listening?'Listening… speak your question': 'Try “என் அடுத்த மாத்திரை எப்போ?”'}</p>
-    <form onSubmit={e=>{e.preventDefault();void ask();}}><input value={question} onChange={e=>setQuestion(e.target.value)} placeholder="Or type your question…" aria-label="Question"/><button disabled={busy||!question.trim()} type="submit">{busy?'Thinking…':'Ask'}</button></form>
-    {answer&&<div className={'response '+(answer.safety==='urgent'?'urgent':'')}><div className="label">AARA · {answer.intent.replaceAll('_',' ')}</div><p lang={answer.language||language}>{answer.reply}</p><div className="answerActions"><button onClick={()=>speaking?stopSpeaking():void speak(speechTextFor(answer),answer.language||language)} aria-label={speaking?'Stop speaking':'Replay full answer'}>{speaking?'■ Stop':'▶ Replay'}</button><span>Verified demo data / scripted safety response</span></div></div>}
+    <p className="hint">{listening?'Listening… speak your answer': active?'Aara is waiting for your answer — tap to speak or type below.':'Try “என் அடுத்த மாத்திரை எப்போ?” or “எனக்கு லைட்டா தலை சுத்துற மாதிரி இருக்கு”'}</p>
+    <form onSubmit={e=>{e.preventDefault();void ask();}}><input value={question} onChange={e=>setQuestion(e.target.value)} placeholder={active?'Type your answer…':'Or type your question…'} aria-label="Question"/><button disabled={busy||!question.trim()} type="submit">{busy?'Thinking…':active?'Answer':'Ask'}</button></form>
+    <div className="convControls">
+     {!active&&<button onClick={startSymptomCheck} disabled={busy}>🩺 Start symptom check</button>}
+     {active&&<button onClick={repeatQuestion} disabled={busy}>↻ Repeat question</button>}
+     {active&&<button onClick={cancelConversation} disabled={busy}>✕ Cancel</button>}
+     {conversation&&conversation.status!=='cancelled'&&(conversation.symptom||conversation.safetyFlags.length>0)&&<button onClick={saveSummary} disabled={busy}>💾 {conversation.summarySaved?'Update summary':'Save summary'}</button>}
+     {conversation&&<button className="ghost" onClick={()=>void resetDemo()} disabled={busy}>Reset demo conversation</button>}
+     {speaking&&<button className="ghost" onClick={stopSpeaking}>■ Stop speaking</button>}
+    </div>
+    {conversation&&<div className={'chat '+(conversation.status==='escalated'?'urgent':'')} aria-live="polite">
+     <div className="chatHead"><span className="label">SYMPTOM CHECK · RULE-BASED DEMO</span><span className={'chip '+conversation.status}>{statusLabel[conversation.status]}</span></div>
+     {conversation.turns.map((t,i)=><div key={i} className={'bubble '+t.role}>
+      <span className="who">{t.role==='aara'?'Aara':'You'}</span>
+      <p lang={language}>{t.text}</p>
+      {t.role==='aara'&&<button className="replayTurn" onClick={()=>void speak(t.text,language)} aria-label="Replay this message">▶</button>}
+     </div>)}
+     <div ref={chatEndRef}/>
+     <p className="chatNote">Predefined rules only — not a clinically validated triage system. Aara does not diagnose or change medicines.</p>
+    </div>}
+    {summary&&<div className="summaryCard"><div className="label">SAVED SYMPTOM SUMMARY</div><pre lang={language}>{summary.text}</pre></div>}
+    {answer&&!answer.conversationId&&<div className={'response '+(answer.safety==='urgent'?'urgent':'')}><div className="label">{answerLabel(answer)}</div><p lang={answer.language||language}>{answer.reply}</p><div className="answerActions"><button onClick={()=>speaking?stopSpeaking():void speak(speechTextFor(answer),answer.language||language)} aria-label={speaking?'Stop speaking':'Replay full answer'}>{speaking?'■ Stop':'▶ Replay'}</button><span>Verified demo data / scripted safety response</span></div></div>}
   </section>
   {error&&<div className="error" role="alert">{error}</div>}
   <section><div className="sectionTitle"><h2>Today's medication schedule</h2><span>Verified sample</span></div>

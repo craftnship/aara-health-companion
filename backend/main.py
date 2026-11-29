@@ -1,15 +1,18 @@
 """Aara: deterministic, synthetic healthcare demo; no medical diagnosis."""
+import json
 import os
 import re
 import sqlite3
 from contextlib import contextmanager
 from datetime import datetime, timedelta
 from pathlib import Path
-from typing import Literal
+from typing import Literal, Optional
 from zoneinfo import ZoneInfo
 
 from fastapi import FastAPI, HTTPException
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
+
+import conversation as conv
 
 app = FastAPI(title="Aara Demo API", version="0.1.0")
 TZ = ZoneInfo("Asia/Kolkata")
@@ -27,6 +30,11 @@ MEDICATIONS = [
 SOURCE = "synthetic verified schedule / scripted safety flows"
 SOURCE_TA = "இந்தத் தகவல் சரிபார்க்கப்பட்ட மாதிரி மருந்து அட்டவணையிலிருந்து எடுக்கப்பட்டது."
 SOURCE_EN = "This is from the verified synthetic demo schedule."
+CONVERSATION_SOURCE = "predefined rule-based symptom flow (prototype; not a clinically validated triage system)"
+ACTIVE_CONVERSATION_WINDOW = timedelta(minutes=30)
+LIMITATIONS = ("Rule-based keyword prototype covering a few Tamil, Tanglish and English phrasings for dizziness and headache. "
+               "Not clinically validated; it may miss other wording. It never diagnoses or changes medication. "
+               "Unclear answers are not treated as 'no warning signs'.")
 
 # --- Tamil speech helpers -------------------------------------------------
 TA_WEEKDAYS = ("திங்கட்கிழமை", "செவ்வாய்க்கிழமை", "புதன்கிழமை", "வியாழக்கிழமை", "வெள்ளிக்கிழமை", "சனிக்கிழமை", "ஞாயிற்றுக்கிழமை")
@@ -114,6 +122,9 @@ def db():
     conn = sqlite3.connect(DB_PATH, timeout=10)
     try:
         conn.execute("CREATE TABLE IF NOT EXISTS confirmations (id INTEGER PRIMARY KEY AUTOINCREMENT, medicine_id TEXT NOT NULL, local_date TEXT NOT NULL, confirmed_at TEXT NOT NULL, UNIQUE(medicine_id,local_date))")
+        conn.execute("CREATE TABLE IF NOT EXISTS conversations (id TEXT PRIMARY KEY, patient_id TEXT NOT NULL, status TEXT NOT NULL, state TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL)")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_conversations_patient_status ON conversations (patient_id, status, updated_at)")
+        conn.execute("CREATE TABLE IF NOT EXISTS symptom_summaries (id INTEGER PRIMARY KEY AUTOINCREMENT, conversation_id TEXT NOT NULL UNIQUE, patient_id TEXT NOT NULL, summary TEXT NOT NULL, created_at TEXT NOT NULL)")
         conn.commit()
         yield conn
     finally:
@@ -142,9 +153,26 @@ def medications():
             "medications": [{**med, "confirmed_at": confirmed.get(med["id"])} for med in MEDICATIONS]}
 
 class Question(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
     text: str = Field(min_length=1, max_length=500)
     language: str = "ta-IN"
     style: Literal["friendly", "concise"] = "friendly"
+    conversation_id: Optional[str] = Field(default=None, alias="conversationId", max_length=64)
+
+
+class StartConversation(BaseModel):
+    language: str = "ta-IN"
+    text: Optional[str] = Field(default=None, min_length=1, max_length=500)
+    symptom: Optional[Literal["dizziness", "headache"]] = None
+
+
+class ConversationMessage(BaseModel):
+    text: str = Field(min_length=1, max_length=500)
+    language: str = "ta-IN"
+
+
+class ConversationControl(BaseModel):
+    language: str = "ta-IN"
 
 class Confirmation(BaseModel):
     medicine_id: str
@@ -209,13 +237,19 @@ def answer(question, language="ta-IN", now=None, style="friendly"):
 def _answer(question, language, now, style):
     q = question.strip().lower()
     tamil = language.startswith("ta")
-    warning = ("chest pain", "breathless", "can't breathe", "difficulty breathing", "fainting", "unconscious", "nenju vali", "moochu", "மார்பு வலி", "மூச்சு", "மயக்கம் அடைந்து")
-    symptoms = ("dizzy", "dizziness", "head spinning", "thala suth", "தலை சுற்ற", "தலை சுத்த", "symptom", "feeling unwell")
     medicine = ("tablet", "medicine", "medication", "dose", "next", "marund", "mathirai", " மாத்திரை", "மருந்து", "அடுத்த", "eppo", "எப்போ")
-    if any(w in q for w in warning):
-        return {"intent": "urgent", "reply": ("மார்பு வலி, மூச்சுத்திணறல் அல்லது மயக்கம் போன்ற அறிகுறிகள் அவசர சிகிச்சை தேவைப்படலாம். உடனே மருத்துவ அவசர உதவியை நாடுங்கள்." if tamil else "Chest pain, breathing difficulty or fainting can be an emergency. Seek urgent medical help now."), "safety": "urgent"}
-    if any(s in q for s in symptoms):
-        return {"intent": "symptom", "reply": ("தலைசுற்றல் பல காரணங்களால் வரலாம். எப்போது தொடங்கியது? மார்பு வலி, மூச்சுத் திணறல் அல்லது மயக்கம் இருக்கிறதா? கடுமையாக இருந்தால் உடனடியாக மருத்துவ உதவியை நாடுங்கள்." if tamil else "Dizziness can have several causes. When did it start? Do you have chest pain, breathing difficulty or fainting? Seek urgent care if severe."), "safety": "follow_up"}
+    # Emergency warning signs are checked first, with predefined negation-aware rules (no LLM).
+    flags, _ = conv.find_warning_signs(question)
+    if flags:
+        return {"intent": "urgent", "reply": conv.msg("emergency", "ta" if tamil else "en", PATIENT, flags=conv._flag_list(flags, "ta" if tamil else "en")),
+                "safety": "urgent", "safety_flags": flags}
+    found = conv.detect_symptoms(question)
+    if found or conv.mentions_general_unwell(question):
+        # Stateless preview of the first question; /api/ask persists it as a conversation.
+        state, reply = conv.start(PATIENT, language, now, text=question)
+        return {"intent": "symptom", "symptom": state["symptom"], "reply": reply.reply, "speech": reply.speech, "safety": "follow_up"}
+    if conv.is_med_change_or_cause_question(question) and any(s in q for s in medicine):
+        return {"intent": "medication_safety", "reply": conv.msg("no_cause", "ta" if tamil else "en", PATIENT), "safety": "normal"}
     if any(s in q for s in ("took", "taken", "saapten", "சாப்பிட்ட", "eduthuten", "எடுத்தேன்")):
         return {"intent": "confirm_request", "reply": ("எந்த மருந்தை எடுத்தீர்கள் என்பதை தேர்ந்தெடுத்து 'எடுத்தேன்' பொத்தானை அழுத்தி உறுதிப்படுத்துங்கள். உங்கள் குரல் மட்டும் கொண்டு பதிவு செய்யப்படாது." if tamil else "Please select the medicine and press the confirm button. Voice alone will not mark a dose as taken."), "safety": "normal"}
     if any(s in q for s in medicine):
@@ -223,12 +257,216 @@ def _answer(question, language, now, style):
         display, speech = tamil_medication_response(med, day, now, style) if tamil else english_medication_response(med, day, now)
         return {"intent": "next_medication", "medicine_id": med["id"], "reply": display, "speech": speech,
                 "medication": medication_details(med, day, now), "safety": "normal"}
-    return {"intent": "unknown", "reply": ("மருந்து நேரத்தைப் பற்றி கேட்கலாம். உதாரணம்: என் அடுத்த மாத்திரை எப்போது? மருத்துவ அவசர நிலைக்கு நேரடி உதவியை நாடுங்கள்." if tamil else "You can ask when your next medicine is scheduled. For urgent symptoms, seek professional medical help."), "safety": "normal"}
+    return {"intent": "unknown", "reply": ("மருந்து நேரத்தைப் பற்றி கேட்கலாம், அல்லது தலைசுற்றல், தலைவலி போன்ற தொந்தரவுகளைச் சொல்லலாம். உதாரணம்: என் அடுத்த மாத்திரை எப்போது? மருத்துவ அவசர நிலைக்கு நேரடி உதவியை நாடுங்கள்." if tamil else "You can ask when your next medicine is scheduled, or tell me about dizziness or a headache. For urgent symptoms, seek professional medical help."), "safety": "normal"}
+
+LEGACY_SAFETY = {"urgent": "urgent", "normal": "normal", "follow_up": "follow_up", "seek_care": "follow_up"}
+
+
+def _load_conversation(conn, conversation_id):
+    row = conn.execute("SELECT state FROM conversations WHERE id=?", (conversation_id,)).fetchone()
+    return json.loads(row[0]) if row else None
+
+
+def _save_conversation(conn, state):
+    conn.execute("INSERT INTO conversations (id, patient_id, status, state, created_at, updated_at) VALUES (?,?,?,?,?,?) "
+                 "ON CONFLICT(id) DO UPDATE SET status=excluded.status, state=excluded.state, updated_at=excluded.updated_at",
+                 (state["id"], state["patientId"], state["status"], json.dumps(state, ensure_ascii=False), state["createdAt"], state["updatedAt"]))
+
+
+def _save_summary(conn, state, language, now):
+    summary = conv.build_summary(state, PATIENT, language, now)
+    state["summarySaved"] = True
+    conn.execute("INSERT INTO symptom_summaries (conversation_id, patient_id, summary, created_at) VALUES (?,?,?,?) "
+                 "ON CONFLICT(conversation_id) DO UPDATE SET summary=excluded.summary, created_at=excluded.created_at",
+                 (state["id"], state["patientId"], json.dumps(summary, ensure_ascii=False), now.isoformat()))
+    return summary
+
+
+def _medication_reply(text, language):
+    result = answer(text, language)
+    return result if result["intent"] == "next_medication" else None
+
+
+def _conversation_view(state):
+    return {k: state[k] for k in ("id", "patientId", "symptom", "additionalSymptoms", "stage", "status", "safetyFlags",
+                                  "safetyLevel", "answers", "turns", "summarySaved", "createdAt", "updatedAt")}
+
+
+def _conversation_payload(state, reply, language, transcript=None, summary=None):
+    return {"transcript": transcript, "language": language, "source": CONVERSATION_SOURCE, "mode": "no-key-demo",
+            "intent": "urgent" if reply.safety_level == "urgent" else reply.intent, "event": reply.event,
+            "conversationId": state["id"], "conversationStatus": state["status"], "reply": reply.reply, "speech": reply.speech,
+            "questionType": reply.question_type, "safetyLevel": reply.safety_level, "requiresUserResponse": reply.requires_user_response,
+            "safety": LEGACY_SAFETY[reply.safety_level], "safetyFlags": state["safetyFlags"], "conversation": _conversation_view(state),
+            "summary": summary, "limitations": LIMITATIONS}
+
+
+def _start_conversation(conn, language, now, text=None, symptom=None):
+    # One active conversation per patient: supersede any earlier one.
+    for (old_id,) in conn.execute("SELECT id FROM conversations WHERE patient_id=? AND status='active'", (PATIENT["id"],)).fetchall():
+        old = _load_conversation(conn, old_id)
+        old["status"], old["stage"], old["updatedAt"] = "cancelled", "done", now.isoformat()
+        _save_conversation(conn, old)
+    state, reply = conv.start(PATIENT, language, now, text=text, symptom=symptom)
+    _save_conversation(conn, state)
+    return state, reply
+
+
+def _recent_active_conversation(conn, now):
+    row = conn.execute("SELECT state FROM conversations WHERE patient_id=? AND status='active' ORDER BY updated_at DESC LIMIT 1",
+                       (PATIENT["id"],)).fetchone()
+    if not row:
+        return None
+    state = json.loads(row[0])
+    return state if now - datetime.fromisoformat(state["updatedAt"]) <= ACTIVE_CONVERSATION_WINDOW else None
+
+
+def _active_or_error(conn, conversation_id):
+    state = _load_conversation(conn, conversation_id)
+    if not state:
+        raise HTTPException(404, "Conversation not found")
+    if state["status"] != "active":
+        raise HTTPException(409, f"Conversation is {state['status']}")
+    return state
+
+
+def _continue(conn, state, text, language, now):
+    reply = conv.step(state, text, language, PATIENT, now, medication_reply=_medication_reply)
+    summary = _save_summary(conn, state, language, now) if reply.extra.get("saveSummary") else None
+    _save_conversation(conn, state)
+    return _conversation_payload(state, reply, language, transcript=text, summary=summary)
+
 
 @app.post("/api/ask")
 def ask(payload: Question):
-    response = answer(payload.text, payload.language, style=payload.style)
-    return {"transcript": payload.text, "language": payload.language, "source": SOURCE, "mode": "no-key-demo", **response}
+    now = datetime.now(TZ)
+    with db() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        state = _load_conversation(conn, payload.conversation_id) if payload.conversation_id else None
+        if state and state["status"] == "active":
+            result = _continue(conn, state, payload.text, payload.language, now)
+            conn.commit()
+            return result
+        response = answer(payload.text, payload.language, now, style=payload.style)
+        if response["intent"] == "unknown" and not state:
+            # Safety net for voice clients that lost the id (e.g. a reply sent before the page restored it):
+            # a short answer such as "அரை மணி நேரமா" belongs to the patient's recent active conversation.
+            recent = _recent_active_conversation(conn, now)
+            if recent:
+                result = _continue(conn, recent, payload.text, payload.language, now)
+                conn.commit()
+                return result
+        if response["intent"] == "symptom":
+            state, reply = _start_conversation(conn, payload.language, now, text=payload.text)
+            conn.commit()
+            return _conversation_payload(state, reply, payload.language, transcript=payload.text)
+        conn.rollback()
+    safety_level = {"urgent": "urgent", "follow_up": "follow_up"}.get(response["safety"], "normal")
+    return {"transcript": payload.text, "language": payload.language, "source": SOURCE, "mode": "no-key-demo", **response,
+            "conversationId": None, "conversationStatus": None, "questionType": None, "safetyLevel": safety_level,
+            "requiresUserResponse": False}
+
+
+@app.post("/api/conversations")
+def start_conversation(payload: StartConversation):
+    now = datetime.now(TZ)
+    with db() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        state, reply = _start_conversation(conn, payload.language, now, text=payload.text, symptom=payload.symptom)
+        conn.commit()
+    return _conversation_payload(state, reply, payload.language, transcript=payload.text)
+
+
+@app.get("/api/conversations/active")
+def active_conversation():
+    with db() as conn:
+        row = conn.execute("SELECT state FROM conversations WHERE patient_id=? AND status='active' ORDER BY updated_at DESC LIMIT 1",
+                           (PATIENT["id"],)).fetchone()
+    return {"conversation": _conversation_view(json.loads(row[0])) if row else None}
+
+
+@app.get("/api/conversations/{conversation_id}")
+def get_conversation(conversation_id: str):
+    with db() as conn:
+        state = _load_conversation(conn, conversation_id)
+        row = conn.execute("SELECT summary FROM symptom_summaries WHERE conversation_id=?", (conversation_id,)).fetchone()
+    if not state:
+        raise HTTPException(404, "Conversation not found")
+    return {"conversation": _conversation_view(state), "summary": json.loads(row[0]) if row else None}
+
+
+@app.post("/api/conversations/{conversation_id}/messages")
+def conversation_message(conversation_id: str, payload: ConversationMessage):
+    now = datetime.now(TZ)
+    with db() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        result = _continue(conn, _active_or_error(conn, conversation_id), payload.text, payload.language, now)
+        conn.commit()
+    return result
+
+
+@app.post("/api/conversations/{conversation_id}/repeat")
+def repeat_question(conversation_id: str, payload: ConversationControl):
+    now = datetime.now(TZ)
+    with db() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        state = _active_or_error(conn, conversation_id)
+        reply = conv.repeat(state, payload.language, PATIENT, now)
+        _save_conversation(conn, state)
+        conn.commit()
+    return _conversation_payload(state, reply, payload.language)
+
+
+@app.post("/api/conversations/{conversation_id}/cancel")
+def cancel_conversation(conversation_id: str, payload: ConversationControl):
+    now = datetime.now(TZ)
+    with db() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        state = _active_or_error(conn, conversation_id)
+        reply = conv.cancel(state, payload.language, PATIENT, now)
+        _save_conversation(conn, state)
+        conn.commit()
+    return _conversation_payload(state, reply, payload.language)
+
+
+@app.post("/api/conversations/{conversation_id}/summary")
+def save_summary(conversation_id: str, payload: ConversationControl):
+    now = datetime.now(TZ)
+    with db() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        state = _load_conversation(conn, conversation_id)
+        if not state:
+            raise HTTPException(404, "Conversation not found")
+        if state["status"] == "cancelled" or not state["symptom"] and not state["safetyFlags"]:
+            raise HTTPException(409, "Nothing to summarise for this conversation")
+        summary = _save_summary(conn, state, payload.language, now)
+        lang = "ta" if payload.language.lower().startswith("ta") else "en"
+        text = conv.msg("summary_saved_inline", lang, PATIENT)
+        if state["status"] == "active":
+            # Saving mid-conversation must not skip the pending question.
+            text += " " + conv.current_question(state, lang, PATIENT)
+        conv._add_turn(state, "aara", text, now, conv.STAGE_QUESTION_TYPE.get(state["stage"]) if state["status"] == "active" else None)
+        _save_conversation(conn, state)
+        conn.commit()
+    reply = conv.Reply(text, text, conv.STAGE_QUESTION_TYPE.get(state["stage"]) if state["status"] == "active" else None,
+                       state["safetyLevel"], state["status"] == "active", event="summary_saved")
+    return _conversation_payload(state, reply, payload.language, summary=summary)
+
+
+@app.get("/api/symptom-summaries")
+def symptom_summaries():
+    with db() as conn:
+        rows = conn.execute("SELECT summary FROM symptom_summaries WHERE patient_id=? ORDER BY created_at DESC", (PATIENT["id"],)).fetchall()
+    return {"summaries": [json.loads(r[0]) for r in rows]}
+
+
+@app.post("/api/demo/reset-conversations")
+def reset_demo_conversations():
+    with db() as conn:
+        deleted = conn.execute("DELETE FROM conversations WHERE patient_id=?", (PATIENT["id"],)).rowcount
+        conn.execute("DELETE FROM symptom_summaries WHERE patient_id=?", (PATIENT["id"],))
+        conn.commit()
+    return {"status": "reset", "conversationsDeleted": deleted}
 
 @app.post("/api/confirm")
 def confirm(payload: Confirmation):

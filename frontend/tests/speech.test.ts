@@ -93,3 +93,14 @@ test('speakAll ignores interruption errors from cancel()', async () => {
   f.spoken[0].onerror!({ error: 'synthesis-failed' });
   assert.deepEqual(errors, ['synthesis-failed']);
 });
+
+test('long multi-sentence symptom guidance is spoken completely, ending with the summary offer', async () => {
+  const guidance = 'சரி அம்மா, நெஞ்சுவலி, மூச்சுத் திணறல், மயக்கம், பேசுவதில் சிரமம், ஒரு பக்க பலவீனம் எதுவும் இல்லை என்று சொன்னீங்க. சொன்னதுக்கு நன்றி. '
+    + 'இப்போதைக்கு உட்கார்ந்தோ படுத்தோ ஓய்வெடுங்க; திடீரென்று எழுந்திருக்க வேண்டாம். இன்றைக்கே உங்கள் மருத்துவரிடம் இந்த தலைசுற்றல் பற்றி சொல்லுங்க. '
+    + 'அந்த அவசர அறிகுறிகள் ஏதாவது வந்தாலோ உடனே 108-ஐ அழையுங்க. இந்த அறிகுறி சுருக்கத்தை உங்கள் மருத்துவரிடம் காட்டுவதற்காக சேமிக்கட்டுமா?';
+  const f = fakeSynth([{ lang: 'ta-IN', name: 'ta' }]);
+  await speakAll({ synth: f.synth, createUtterance: f.createUtterance, text: guidance, lang: 'ta-IN' });
+  assert.ok(f.spoken.length >= 5);
+  assert.deepEqual(words(f.spoken.map(u => u.text).join(' ')), words(guidance));
+  assert.ok(f.spoken.at(-1)!.text.endsWith('சேமிக்கட்டுமா?'));
+});
