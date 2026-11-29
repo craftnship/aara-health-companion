@@ -11,10 +11,11 @@ from typing import Literal, Optional
 from zoneinfo import ZoneInfo
 
 from fastapi import FastAPI, HTTPException
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 import config
 import conversation as conv
+import health_profile as hp
 
 app = FastAPI(title="Aara Demo API", version="0.1.0")
 logger = logging.getLogger("uvicorn.error")
@@ -195,6 +196,7 @@ def db():
         conn.execute("CREATE TABLE IF NOT EXISTS confirmations (id INTEGER PRIMARY KEY AUTOINCREMENT, medicine_id TEXT NOT NULL, local_date TEXT NOT NULL, confirmed_at TEXT NOT NULL, UNIQUE(medicine_id,local_date))")
         conn.execute("CREATE TABLE IF NOT EXISTS conversations (id TEXT PRIMARY KEY, patient_id TEXT NOT NULL, status TEXT NOT NULL, state TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL)")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_conversations_patient_status ON conversations (patient_id, status, updated_at)")
+        conn.execute("CREATE TABLE IF NOT EXISTS patient_profile (patient_id TEXT PRIMARY KEY, profile TEXT NOT NULL, updated_at TEXT NOT NULL)")
         conn.execute("CREATE TABLE IF NOT EXISTS patient_preferences (patient_id TEXT PRIMARY KEY, language TEXT NOT NULL, updated_at TEXT NOT NULL)")
         conn.execute("CREATE TABLE IF NOT EXISTS symptom_summaries (id INTEGER PRIMARY KEY AUTOINCREMENT, conversation_id TEXT NOT NULL UNIQUE, patient_id TEXT NOT NULL, summary TEXT NOT NULL, created_at TEXT NOT NULL)")
         conn.commit()
@@ -206,8 +208,9 @@ def db():
 def initialize():
     # Creates the SQLite schema on first start; the synthetic patient and schedule are built into the app,
     # so a fresh volume is immediately usable without any seed step, .env file or API key.
-    with db():
-        pass
+    with db() as conn:
+        _load_profile(conn)  # seeds the synthetic health profile on a fresh volume
+        conn.commit()
     logger.info(config.startup_summary())
     logger.info("Synthetic demo data ready: patient=%s, medications=%d, database=%s", PATIENT["id"], len(MEDICATIONS), DB_PATH)
 
@@ -216,7 +219,7 @@ def _database_ready():
     try:
         with db() as conn:
             tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-        return {"confirmations", "conversations", "symptom_summaries"} <= tables
+        return {"confirmations", "conversations", "symptom_summaries", "patient_profile"} <= tables
     except (sqlite3.Error, OSError):
         return False
 
@@ -239,10 +242,33 @@ def _confirmed_today(conn, now):
     return dict(rows)
 
 
-def _patient_view(conn):
+def _load_profile(conn):
+    """The patient's saved health profile; seeds the synthetic record the first time."""
+    row = conn.execute("SELECT profile, updated_at FROM patient_profile WHERE patient_id=?", (PATIENT["id"],)).fetchone()
+    if row:
+        return json.loads(row[0]), row[1]
+    profile, ts = hp.default_profile(), datetime.now(TZ).isoformat()
+    conn.execute("INSERT OR IGNORE INTO patient_profile (patient_id, profile, updated_at) VALUES (?,?,?)",
+                 (PATIENT["id"], json.dumps(profile, ensure_ascii=False), ts))
+    return profile, ts
+
+
+def _save_profile(conn, profile, now):
+    conn.execute("INSERT INTO patient_profile (patient_id, profile, updated_at) VALUES (?,?,?) "
+                 "ON CONFLICT(patient_id) DO UPDATE SET profile=excluded.profile, updated_at=excluded.updated_at",
+                 (PATIENT["id"], json.dumps(profile, ensure_ascii=False), now.isoformat()))
+
+
+def _language_preference(conn):
     row = conn.execute("SELECT language FROM patient_preferences WHERE patient_id=?", (PATIENT["id"],)).fetchone()
-    language = row[0] if row and row[0] in SUPPORTED_LANGUAGES else PATIENT["language"]
-    return {**PATIENT, "language": language, "supportedLanguages": list(SUPPORTED_LANGUAGES)}
+    return row[0] if row and row[0] in SUPPORTED_LANGUAGES else PATIENT["language"]
+
+
+def _patient_view(conn):
+    # One patient identity: conditions and age come from the saved health profile.
+    profile, _ = _load_profile(conn)
+    return {**PATIENT, "age": profile["about"].get("age"), "conditions": [c["name"] for c in profile["conditions"]],
+            "language": _language_preference(conn), "supportedLanguages": list(SUPPORTED_LANGUAGES)}
 
 
 @app.get("/api/patient")
@@ -265,6 +291,60 @@ def set_preferences(payload: LanguagePreference):
                      (PATIENT["id"], payload.language, now.isoformat()))
         conn.commit()
         return _patient_view(conn)
+
+
+def _profile_payload(conn, now):
+    profile, updated_at = _load_profile(conn)
+    return {"patientId": PATIENT["id"], "fullName": PATIENT["name"], "synthetic": bool(profile.get("synthetic")),
+            "preferredLanguage": _language_preference(conn), "profile": profile, "updatedAt": updated_at,
+            "nextAppointment": hp.next_appointment(profile, now.date()), "sections": list(hp.SECTIONS),
+            "notice": "Patient-recorded history for a synthetic demo patient. Not clinician-verified and not medical advice."}
+
+
+@app.get("/api/profile")
+def get_profile():
+    with db() as conn:
+        payload = _profile_payload(conn, datetime.now(TZ))
+        conn.commit()
+    return payload
+
+
+@app.put("/api/profile/{section}")
+def update_profile_section(section: str, payload: dict):
+    """Replace one profile section. Validated; does not touch medications, confirmations or conversations."""
+    if section not in hp.SECTIONS:
+        raise HTTPException(404, f"Unknown profile section '{section}'")
+    try:
+        value = hp.validate_section(section, payload)
+    except ValidationError as exc:  # field-level problems (checked first: it subclasses ValueError)
+        raise HTTPException(422, exc.errors(include_url=False, include_context=False, include_input=False))
+    except ValueError as exc:  # section-level problems, e.g. duplicate ids
+        raise HTTPException(422, str(exc))
+    now = datetime.now(TZ)
+    with db() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        profile, _ = _load_profile(conn)
+        _save_profile(conn, hp.merge_section(profile, section, value), now)
+        conn.commit()
+        return _profile_payload(conn, now)
+
+
+class ProfileReset(BaseModel):
+    confirm: bool = False
+
+
+@app.post("/api/profile/reset")
+def reset_profile(payload: Optional[ProfileReset] = None):
+    """DEMO ONLY: replace the whole profile with the synthetic seed (allergy status back to unknown).
+    Requires {"confirm": true}. Touches only the patient_profile row: medication confirmations,
+    symptom conversations, summaries and the language preference are left unchanged."""
+    if not (payload and payload.confirm):
+        raise HTTPException(400, "Demo-only reset replaces all edited profile data; resend with {\"confirm\": true}")
+    now = datetime.now(TZ)
+    with db() as conn:
+        _save_profile(conn, hp.default_profile(), now)
+        conn.commit()
+        return _profile_payload(conn, now)
 
 
 @app.get("/api/medications")
@@ -423,14 +503,23 @@ REPLIES = {
 }
 
 
-def answer(question, language="ta-IN", now=None, style="friendly", confirmed=None):
+def _time_for(clock, lang, spoken):
+    return {"ta": (tamil_time_display, tamil_time_spoken), "hi": (hindi_time_display, hindi_time_spoken),
+            "en": (lambda c: c, english_time_spoken)}[lang][1 if spoken else 0](clock)
+
+
+def _patient_name(lang):
+    return {"ta": PATIENT["name_ta"], "hi": PATIENT["name_hi"]}.get(lang, PATIENT["name"].split(" ")[0])
+
+
+def answer(question, language="ta-IN", now=None, style="friendly", confirmed=None, profile=None):
     now = now or datetime.now(TZ)
-    result = _answer(question, language, now, style, confirmed or {})
+    result = _answer(question, language, now, style, confirmed or {}, profile if profile is not None else hp.default_profile())
     result.setdefault("speech", result["reply"])
     return result
 
 
-def _answer(question, language, now, style, confirmed):
+def _answer(question, language, now, style, confirmed, profile):
     q = conv.normalize(question)
     lang = conv._lang(language)
     # Emergency warning signs are checked first, with predefined negation-aware rules (no LLM).
@@ -439,6 +528,12 @@ def _answer(question, language, now, style, confirmed):
         return {"intent": "urgent", "reply": conv.msg("emergency", lang, PATIENT, flags=conv._flag_list(flags, lang)),
                 "safety": "urgent", "safety_flags": flags}
     found = conv.detect_symptoms(question)
+    # Questions about the saved health profile ("what conditions do I have?") are answered from the record only.
+    # Checked before the general-unwell rule so "कौन-कौन सी बीमारियाँ हैं?" is not mistaken for feeling ill.
+    profile_intent = None if found else hp.detect_profile_intent(q)
+    if profile_intent:
+        display, speech = hp.profile_answer(profile_intent, profile, lang, now.date(), _patient_name(lang), _time_for)
+        return {"intent": profile_intent, "reply": display, "speech": speech, "safety": "normal", "source": "saved health profile"}
     if found or conv.mentions_general_unwell(question):
         # Stateless preview of the first question; /api/ask persists it as a conversation.
         state, reply = conv.start(PATIENT, language, now, text=question)
@@ -489,9 +584,10 @@ def _save_summary(conn, state, language, now):
     return summary
 
 
-def _medication_reply(text, language, confirmed=None):
-    result = answer(text, language, confirmed=confirmed)
-    return result if result["intent"] in ("next_medication", "medication_list") else None
+def _medication_reply(text, language, confirmed=None, profile=None):
+    """Side questions answered mid-conversation (medicines and saved profile); the conversation stage is unchanged."""
+    result = answer(text, language, confirmed=confirmed, profile=profile)
+    return result if result["intent"] in ("next_medication", "medication_list") or result["intent"].startswith("profile_") else None
 
 
 def _conversation_view(state):
@@ -538,8 +634,8 @@ def _active_or_error(conn, conversation_id):
 
 
 def _continue(conn, state, text, language, now):
-    confirmed = _confirmed_today(conn, now)
-    reply = conv.step(state, text, language, PATIENT, now, medication_reply=lambda t, l: _medication_reply(t, l, confirmed))
+    confirmed, (profile, _) = _confirmed_today(conn, now), _load_profile(conn)
+    reply = conv.step(state, text, language, PATIENT, now, medication_reply=lambda t, l: _medication_reply(t, l, confirmed, profile))
     summary = _save_summary(conn, state, language, now) if reply.extra.get("saveSummary") else None
     _save_conversation(conn, state)
     return _conversation_payload(state, reply, language, transcript=text, summary=summary)
@@ -555,7 +651,8 @@ def ask(payload: Question):
             result = _continue(conn, state, payload.text, payload.language, now)
             conn.commit()
             return result
-        response = answer(payload.text, payload.language, now, style=payload.style, confirmed=_confirmed_today(conn, now))
+        response = answer(payload.text, payload.language, now, style=payload.style, confirmed=_confirmed_today(conn, now),
+                          profile=_load_profile(conn)[0])
         if response["intent"] == "unknown" and not state:
             # Safety net for voice clients that lost the id (e.g. a reply sent before the page restored it):
             # a short answer such as "அரை மணி நேரமா" belongs to the patient's recent active conversation.

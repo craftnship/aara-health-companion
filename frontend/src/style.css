@@ -345,3 +345,147 @@ border-radius:12px;
 padding:8px 12px}
 .featureNotes p{
 margin:2px 0}
+.screens{
+display:flex;
+gap:8px;
+margin:16px 0 0;
+flex-wrap:wrap}
+.screens button{
+padding:10px 18px;
+border-radius:30px;
+border:1px solid #dae9e3;
+background:#f3f7f5;
+color:#173d36;
+font-weight:700;
+cursor:pointer}
+.screens button.selected{
+background:#138773;
+color:#fff;
+border-color:#138773}
+.profileScreen{
+display:flex;
+flex-direction:column;
+gap:14px}
+.profileNotice{
+font-size:13px;
+color:#7b6a31;
+background:#fff4de;
+border-radius:12px;
+padding:10px 13px}
+.syntheticBadge{
+font-size:11px;
+font-weight:800;
+letter-spacing:.08em;
+text-transform:uppercase;
+background:#fff4de;
+color:#7b6a31;
+border-radius:20px;
+padding:3px 10px}
+.conversationBanner{
+display:flex;
+justify-content:space-between;
+align-items:center;
+gap:10px;
+flex-wrap:wrap;
+background:#e6f6ef;
+color:#138773;
+border-radius:14px;
+padding:10px 14px;
+font-weight:650}
+.savedNote{
+color:#138773;
+font-weight:700}
+.profileCard h3{
+margin:0}
+.profileHead{
+display:flex;
+justify-content:space-between;
+align-items:center;
+gap:10px;
+margin-bottom:10px}
+.facts{
+display:grid;
+grid-template-columns:minmax(120px,max-content) 1fr;
+gap:6px 16px;
+margin:0}
+.facts dt{
+color:#647b76;
+font-size:13px}
+.facts dd{
+margin:0}
+.facts.compact{
+margin-top:6px;
+font-size:14px}
+.facts small{
+color:#647b76}
+.profileList{
+list-style:none;
+margin:0;
+padding:0;
+display:flex;
+flex-direction:column;
+gap:10px}
+.profileList li{
+border-top:1px solid #e4eeea;
+padding-top:10px}
+.profileList li:first-child{
+border-top:0;
+padding-top:0}
+.profileList li.muted{
+opacity:.6}
+.profileList p{
+margin:4px 0 0;
+color:#647b76}
+.notRecorded{
+color:#8a9a96;
+font-style:italic}
+.allergyStatus{
+font-weight:700;
+margin:0 0 8px}
+.allergyStatus.unknown{
+color:#7b6a31}
+.rows{
+display:flex;
+flex-direction:column;
+gap:12px;
+margin-bottom:12px}
+.editRow{
+display:grid;
+grid-template-columns:repeat(auto-fit,minmax(180px,1fr));
+gap:10px;
+align-items:end;
+border:1px dashed #cfe5dc;
+border-radius:14px;
+padding:12px}
+.field{
+display:flex;
+flex-direction:column;
+gap:4px;
+font-size:13px;
+color:#647b76}
+.field input,.field select,.field textarea{
+font:inherit;
+font-size:15px;
+color:#173d36;
+padding:9px 10px;
+border:1px solid #dae9e3;
+border-radius:10px;
+background:#fff;
+width:100%}
+.editActions{
+display:flex;
+gap:8px;
+align-items:center;
+flex-wrap:wrap}
+.saveError{
+color:#a3271b;
+font-weight:650}
+.profileFooter{
+text-align:center}
+.demoOnly{
+color:#7b6a31;
+border:1px dashed #e0c98a;
+border-radius:24px;
+padding:8px 14px;
+background:#fffaf0;
+cursor:pointer}

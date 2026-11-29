@@ -704,7 +704,7 @@ def _maybe_medication(state, text, lang, patient, now, medication_reply) -> Opti
     question = current_question(state, lang, patient)
     back = msg("back_to_question", lang, patient)
     reply = _ask(state, f"{med['reply']} {back} {question}", lang, now, event="clarify", speech=f"{med['speech']} {back} {question}")
-    reply.intent = "next_medication"
+    reply.intent = med.get("intent", "next_medication")  # e.g. medication_list or a profile_* answer
     return reply
 
 

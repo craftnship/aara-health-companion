@@ -3,6 +3,8 @@ import { createRoot } from 'react-dom/client';
 import './style.css';
 import { speakAll, speechTextFor, type UtteranceLike } from './speech';
 import { optionalFeatureNotes } from './features';
+import { ProfileScreen } from './ProfileScreen';
+import { formatIsoDate, localized, profileStrings, type Item, type ProfileResponse } from './profileUi';
 import { LANGUAGES, instructionFor, patientName, readStoredLanguage, resolveLanguage, storeLanguage, strings, type Lang } from './i18n';
 import { answerLabel, applyAnswer, askBody, emptyView, isActive, restoreView, type Answer, type Conversation, type View } from './conversationUi';
 
@@ -18,6 +20,10 @@ function App(){
  const [language,setLanguage]=useState<Lang>(()=>resolveLanguage(null,readStoredLanguage()));
  const t=strings(language);
  const serverPreferenceApplied=useRef(false);
+ // Screens share this App state, so an active symptom conversation survives navigation.
+ const [screen,setScreen]=useState<'today'|'profile'>('today');
+ const [nextAppointment,setNextAppointment]=useState<Item|null|undefined>(undefined);
+ const p=profileStrings(language);
  const [question,setQuestion]=useState('');
  const [busy,setBusy]=useState(false);
  const [listening,setListening]=useState(false);
@@ -43,6 +49,7 @@ function App(){
  };
  useEffect(()=>{
   refresh().catch(e=>setError(String(e)));
+  fetch('/api/profile').then(r=>r.ok?r.json():null).then((d:ProfileResponse|null)=>{if(d)setNextAppointment(d.nextAppointment);}).catch(()=>{});
   fetch('/api/features').then(r=>r.ok?r.json():null).then(d=>setOptionalNotes(optionalFeatureNotes(d))).catch(()=>{});
   // Restore an in-progress symptom conversation after a page reload.
   fetch('/api/conversations/active').then(r=>r.ok?r.json():null).then(d=>setView(v=>restoreView(v,d))).catch(()=>{});
@@ -120,6 +127,8 @@ function App(){
  return <div className="shell" lang={language}>
   <header><div className="logo">aara<span>.</span></div><span className="tag">{t.tag}</span></header>
   <div className="demo">{t.demoBanner}</div>
+  <nav className="screens" aria-label="Aara">{(['today','profile'] as const).map(s=><button key={s} aria-current={screen===s?'page':undefined} className={screen===s?'selected':''} onClick={()=>setScreen(s)}>{s==='today'?p.navToday:p.navProfile}</button>)}</nav>
+  {screen==='profile'?<ProfileScreen language={language} conversationActive={active} onBackToConversation={()=>setScreen('today')} onSaved={d=>setNextAppointment(d.nextAppointment)}/>:<>
   <section className="intro"><p className="eyebrow">{t.eyebrow}</p><h1>{t.greeting(patientName(record?.patient,language))}</h1><p>{t.introSub}</p></section>
   <section className="voice card">
     <div className="label">{t.assistantLabel}</div><h2>{t.askHeading}</h2>
@@ -153,7 +162,12 @@ function App(){
   <section><div className="sectionTitle"><h2>{t.scheduleTitle}</h2><span>{t.verifiedSample}</span></div>
    <div className="medList">{record?.medications.map(m=><div className="med card" key={m.id}><div className="time">{formatTime(m.time)}</div><div className="medBody"><strong>{m.name} {m.strength}</strong><small>{instructionFor(m,language)}</small><span className={'status '+(m.confirmed_at?'taken':'')}>{m.confirmed_at?t.patientConfirmed:t.awaitingConfirmation}</span></div>{!m.confirmed_at&&<button className="smallButton" onClick={()=>setConfirmation(m.id)}>{t.iTookThis}</button>}</div>)}</div>
   </section>
-  <section className="care card"><div className="label">{t.followUpLabel}</div><h3>{t.followUpTitle}</h3><p>{t.followUpText}</p></section>
+  <section className="care card"><div className="label">{t.followUpLabel}</div>
+   {nextAppointment===undefined?null:nextAppointment?<><h3>{localized(nextAppointment,'purpose',language)??p.nextAppointment}</h3>
+    <p>{formatIsoDate(String(nextAppointment.date),language)} · {nextAppointment.time?String(nextAppointment.time):`${p.fields.time}: ${p.notRecorded}`}{nextAppointment.doctor?` · ${String(nextAppointment.doctor)}`:''}</p></>
+    :<p>{p.noUpcoming}</p>}
+   <button className="smallButton" onClick={()=>setScreen('profile')}>{p.viewProfile}</button></section>
+  </>}
   {optionalNotes.length>0&&<div className="featureNotes" aria-label="Optional features" lang="en">{optionalNotes.map(n=><p key={n}>{n}</p>)}</div>}
   <footer>{t.footer}</footer>
   {confirmation&&<div className="overlay"><div className="modal"><h2>{t.confirmTitle}</h2><p>{t.confirmText(record?.medications.find(x=>x.id===confirmation)?.name??'')}</p><button className="primary" onClick={()=>void confirm(confirmation)}>{t.confirmYes}</button><button onClick={()=>setConfirmation(null)}>{t.confirmCancel}</button></div></div>}

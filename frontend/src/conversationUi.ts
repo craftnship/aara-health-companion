@@ -27,7 +27,7 @@ export function answerLabel(answer: Pick<Answer, 'intent' | 'conversationId' | '
     case 'medication_list': return l.list;
     case 'confirm_request': return l.dose;
     case 'medication_safety': return l.safety;
-    default: return l.health;
+    default: return answer.intent.startsWith('profile_') ? l.profile : l.health;
   }
 }
 

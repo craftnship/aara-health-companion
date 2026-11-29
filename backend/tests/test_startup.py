@@ -185,3 +185,12 @@ def test_no_key_hindi_workflows(fresh):
         assert r["questionType"] == "red_flags"
         r = client.post("/api/ask", json={"text": "सीने में दर्द है", "language": "hi-IN", "conversationId": cid}).json()
         assert r["safetyLevel"] == "urgent"
+
+
+def test_no_key_profile_seeded_on_fresh_volume(fresh):
+    with TestClient(app) as client:
+        data = client.get("/api/profile").json()
+        assert data["synthetic"] is True and data["profile"]["allergies"]["status"] == "unknown"
+        assert client.get("/api/health").json()["database"] == "ready"
+        r = client.post("/api/ask", json={"text": "When is my next doctor appointment?", "language": "en-IN"}).json()
+        assert r["intent"] == "profile_appointments" and r["mode"] == "no-key-demo"
