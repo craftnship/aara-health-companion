@@ -467,7 +467,10 @@ def test_no_key_docker_compatibility(client):
     compose = BACKEND.parent / "docker-compose.yml"
     if compose.exists():  # not present inside the backend image
         text = compose.read_text()
-        assert "API_KEY" not in text.upper() and "AARA_DB_PATH=/data/aara.db" in text
+        # Optional keys may be passed through, but only with an empty default: none is ever required.
+        for key in re.findall(r"([A-Z_]*API_KEY)=", text):
+            assert f"{key}=${{{key}:-}}" in text
+        assert "AARA_DB_PATH=/data/aara.db" in text
 
 
 # --------------------------------------------------------------------------

@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import './style.css';
 import { speakAll, speechTextFor, type UtteranceLike } from './speech';
+import { optionalFeatureNotes } from './features';
 import { answerLabel, applyAnswer, askBody, emptyView, isActive, restoreView, type Answer, type Conversation, type View } from './conversationUi';
 
 type Medicine = { id:string; name:string; strength:string; time:string; instruction:string; verified:boolean; confirmed_at:string|null };
@@ -29,9 +30,12 @@ function App(){
  const conversationRef=useRef<Conversation|null>(null);
  conversationRef.current=conversation;
  const chatEndRef=useRef<HTMLDivElement|null>(null);
+ // Feature-level status from the backend (only configured/not-configured flags and messages; never key values).
+ const [optionalNotes,setOptionalNotes]=useState<string[]>([]);
  const refresh=async()=>{const r=await fetch('/api/medications');if(!r.ok)throw new Error('Unable to load patient');setRecord(await r.json());};
  useEffect(()=>{
   refresh().catch(e=>setError(String(e)));
+  fetch('/api/features').then(r=>r.ok?r.json():null).then(d=>setOptionalNotes(optionalFeatureNotes(d))).catch(()=>{});
   // Restore an in-progress symptom conversation after a page reload.
   fetch('/api/conversations/active').then(r=>r.ok?r.json():null).then(d=>setView(v=>restoreView(v,d))).catch(()=>{});
   return ()=>window.speechSynthesis?.cancel();
@@ -137,6 +141,7 @@ function App(){
    <div className="medList">{record?.medications.map(m=><div className="med card" key={m.id}><div className="time">{formatTime(m.time)}</div><div className="medBody"><strong>{m.name} {m.strength}</strong><small>{m.instruction}</small><span className={'status '+(m.confirmed_at?'taken':'')}>{m.confirmed_at?'✓ Patient confirmed':'Awaiting confirmation'}</span></div>{!m.confirmed_at&&<button className="smallButton" onClick={()=>setConfirmation(m.id)}>I took this</button>}</div>)}</div>
   </section>
   <section className="care card"><div className="label">NEXT FOLLOW-UP · DEMO</div><h3>Diabetes consultation</h3><p>3 December 2026 · Confirm details with your doctor</p></section>
+  {optionalNotes.length>0&&<div className="featureNotes" aria-label="Optional features">{optionalNotes.map(n=><p key={n}>{n}</p>)}</div>}
   <footer>Aara cannot diagnose, prescribe or change your treatment. For concerning symptoms, contact a qualified clinician. For emergencies, seek immediate medical help.</footer>
   {confirmation&&<div className="overlay"><div className="modal"><h2>Confirm medicine taken?</h2><p>You are recording that you personally took <strong>{record?.medications.find(x=>x.id===confirmation)?.name}</strong> today. Confirm only if you are certain.</p><button className="primary" onClick={()=>void confirm(confirmation)}>Yes, I took it</button><button onClick={()=>setConfirmation(null)}>Cancel / Not sure</button></div></div>}
  </div>;

@@ -1,5 +1,6 @@
 """Aara: deterministic, synthetic healthcare demo; no medical diagnosis."""
 import json
+import logging
 import os
 import re
 import sqlite3
@@ -12,9 +13,11 @@ from zoneinfo import ZoneInfo
 from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel, ConfigDict, Field
 
+import config
 import conversation as conv
 
 app = FastAPI(title="Aara Demo API", version="0.1.0")
+logger = logging.getLogger("uvicorn.error")
 TZ = ZoneInfo("Asia/Kolkata")
 DB_PATH = os.getenv("AARA_DB_PATH", "/tmp/aara-demo.db")
 PATIENT = {"id": "meenakshi", "name": "Meenakshi R.", "name_ta": "மீனாட்சி", "age": 67, "language": "ta-IN", "demo": True,
@@ -132,12 +135,35 @@ def db():
 
 @app.on_event("startup")
 def initialize():
+    # Creates the SQLite schema on first start; the synthetic patient and schedule are built into the app,
+    # so a fresh volume is immediately usable without any seed step, .env file or API key.
     with db():
         pass
+    logger.info(config.startup_summary())
+    logger.info("Synthetic demo data ready: patient=%s, medications=%d, database=%s", PATIENT["id"], len(MEDICATIONS), DB_PATH)
+
+
+def _database_ready():
+    try:
+        with db() as conn:
+            tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        return {"confirmations", "conversations", "symptom_summaries"} <= tables
+    except (sqlite3.Error, OSError):
+        return False
+
 
 @app.get("/api/health")
 def health():
-    return {"status": "ok", "mode": "synthetic-demo", "api_key_required": False}
+    ready = _database_ready()
+    return {"status": "ok" if ready else "degraded", "mode": "synthetic-demo", "api_key_required": False,
+            "database": "ready" if ready else "unavailable",
+            "demoData": {"patient": PATIENT["id"], "medications": len(MEDICATIONS), "synthetic": True}}
+
+
+@app.get("/api/features")
+def features():
+    """Feature-level availability. Reports whether optional credentials are configured, never their values."""
+    return {"apiKeyRequired": False, "features": config.feature_status()}
 
 @app.get("/api/patient")
 def patient():

@@ -156,7 +156,8 @@ def test_api_ask_backward_compatible(client):
 
 
 def test_other_endpoints_unchanged(client):
-    assert client.get("/api/health").json() == {"status": "ok", "mode": "synthetic-demo", "api_key_required": False}
+    health = client.get("/api/health").json()
+    assert {k: health[k] for k in ("status", "mode", "api_key_required")} == {"status": "ok", "mode": "synthetic-demo", "api_key_required": False}
     assert client.get("/api/patient").json()["id"] == "meenakshi"
     meds = client.get("/api/medications").json()
     assert [(m["name"], m["strength"], m["time"]) for m in meds["medications"]] == [

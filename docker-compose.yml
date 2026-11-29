@@ -3,6 +3,8 @@ services:
     build: ./backend
     environment:
       - AARA_DB_PATH=/data/aara.db
+      # Optional and unused by demo features; empty by default, so no .env file is needed.
+      - GEMINI_API_KEY=${GEMINI_API_KEY:-}
     volumes:
       - aara_data:/data
     expose:
@@ -15,9 +17,14 @@ services:
   frontend:
     build: ./frontend
     ports:
-      - "3000:3000"
+      - "${AARA_PORT:-3000}:3000"
     depends_on:
       backend:
         condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:3000/healthz"]
+      interval: 10s
+      timeout: 4s
+      retries: 10
 volumes:
   aara_data:

@@ -17,20 +17,8 @@ jobs:
       - name: Verify Docker Compose
         run: docker compose config
 
-      - name: Start Aara
-        run: docker compose up -d --build
-
-      - name: Verify frontend
-        run: |
-          for i in $(seq 1 30); do
-            if curl -fsS http://localhost:3000/ > /dev/null; then
-              echo "Aara frontend is running!"
-              exit 0
-            fi
-            sleep 5
-          done
-          docker compose logs
-          exit 1
+      - name: Start Aara and verify no-key workflows
+        run: scripts/verify-docker.sh
 
       - name: Show container status
         if: always()

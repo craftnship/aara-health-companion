@@ -32,7 +32,7 @@ Open **http://localhost:3000**. No `.env`, API key, installation command, or dat
 
 ## Optional configuration
 
-No environment variables are needed. `.env.example` documents potential future optional AI API integration. **Do not put real healthcare data or secrets into this public demo.**
+No environment variables are needed. `.env.example` documents the optional host port (`AARA_PORT`) and a reserved `GEMINI_API_KEY` for a possible future integration; this build contains no Gemini or other AI feature. **Do not put real healthcare data or secrets into this public demo.**
 
 ## Tests
 
@@ -44,7 +44,18 @@ python -m pip install -r requirements.txt pytest
 python -m pytest -q
 ```
 
-For the frontend, from `frontend/`, run `npm install && npm run build`.
+For the frontend, from `frontend/`, run `npm install && npm test && npm run build`.
+
+### Docker / no-key verification
+
+```bash
+scripts/verify-docker.sh                 # uses host port 3000
+AARA_PORT=3300 scripts/verify-docker.sh  # if 3000 is busy (e.g. a dev server)
+```
+
+The script runs `docker compose up --build --wait` in a separate compose project with no API key set. It checks the frontend page, `/healthz`, `/api/health` (database ready, synthetic demo data loaded), `/api/features`, the medication and dose-confirmation flow, a multi-turn symptom conversation, emergency escalation, SQLite persistence across a restart, and that no secret values appear in logs. It removes its own containers and volume afterwards.
+
+`GET /api/features` reports each feature's availability. Optional integrations (currently only the reserved `GEMINI_API_KEY`; no feature in this build uses it) are reported as configured or not configured; key values are never logged, returned or sent to the browser.
 
 ## Healthcare and demo limitations
 

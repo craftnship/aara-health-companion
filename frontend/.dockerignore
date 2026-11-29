@@ -1,0 +1,6 @@
+# The image installs its own (Alpine/musl) dependencies; never copy host builds or secrets.
+node_modules/
+dist/
+npm-debug.log*
+.env
+.env.*

@@ -1,0 +1,11 @@
+# Keep host-only files, local data and secrets out of the backend image.
+.venv/
+venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+*.db
+*.sqlite
+*.sqlite3
+.env
+.env.*
