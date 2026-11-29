@@ -3,6 +3,7 @@ import { createRoot } from 'react-dom/client';
 import './style.css';
 import { speakAll, speechTextFor, type UtteranceLike } from './speech';
 import { deploymentInfo, optionalFeatureNotes } from './features';
+import { classifySpeechError, isSilentSpeechError, speechDiagnostic, speechEnvironment } from './speechErrors';
 import { ProfileScreen } from './ProfileScreen';
 import { PrescriptionScreen } from './PrescriptionScreen';
 import { medSourceLabel, rxStrings } from './rxUi';
@@ -33,6 +34,9 @@ function App(){
  const [error,setError]=useState('');
  const [confirmation,setConfirmation]=useState<string|null>(null);
  const [recognition,setRecognition]=useState<BrowserRecognition|null>(null);
+ // Set when the patient taps Stop, so the browser's resulting "aborted" error is not shown as a failure.
+ const stoppedByUserRef=useRef(false);
+ const questionInputRef=useRef<HTMLInputElement|null>(null);
  const [speaking,setSpeaking]=useState(false);
  // Hold utterances until they finish so the browser cannot garbage-collect them mid-speech.
  const utterancesRef=useRef<UtteranceLike[]>([]);
@@ -118,9 +122,19 @@ function App(){
  const startListening=()=>{
   const w=window as SpeechWindow;const Speech=w.SpeechRecognition||w.webkitSpeechRecognition;
   if(!Speech){setError(t.noRecognition);return;}
-  setError('');const rec=new Speech();rec.lang=language;
+  setError('');stoppedByUserRef.current=false;const rec=new Speech();rec.lang=language;
   rec.onresult=(e)=>{const recognized=Array.from(e.results).map(x=>x[0]?.transcript||'').join(' ');setQuestion(recognized);void ask(recognized);};
-  rec.onerror=(e)=>{setError(strings(rec.lang).micError(e.error));setListening(false);};
+  rec.onerror=(e)=>{
+   setListening(false);
+   const code=e.error, env=speechEnvironment(window as never);
+   // Development diagnostics: the browser's exact error code and environment only (never transcripts or health data).
+   if(import.meta.env.DEV)console.info('[aara speech]',speechDiagnostic(code,rec.lang,env));
+   if(isSilentSpeechError(code,stoppedByUserRef.current))return;
+   const s=strings(rec.lang);
+   const hint=classifySpeechError(code)==='service-unavailable'&&env.likelyUnsupportedService?` ${s.speechServiceHint}`:'';
+   setError(`${s.micError(code)}${hint} [${code}]`);
+   questionInputRef.current?.focus();  // typed input stays the fallback
+  };
   rec.onend=()=>setListening(false);
   setRecognition(rec);
   try{rec.start();setListening(true);}catch(e){setError(String(e));setListening(false);}
@@ -141,9 +155,9 @@ function App(){
     <div className="label">{t.assistantLabel}</div><h2>{t.askHeading}</h2>
     <p>{t.askSub}</p>
     <div className="language" role="radiogroup" aria-label={t.languageLabel}>{LANGUAGES.map(l=><button key={l.code} role="radio" aria-checked={language===l.code} lang={l.code} className={language===l.code?'selected':''} onClick={()=>void changeLanguage(l.code)}>{l.label}</button>)}</div>
-    <button className="mic" onClick={()=>{if(listening){recognition?.stop();setListening(false);}else startListening();}} aria-label={listening?t.stopListening:t.tapToSpeak}>{listening?t.stopListening:t.tapToSpeak}</button>
+    <button className="mic" onClick={()=>{if(listening){stoppedByUserRef.current=true;recognition?.stop();setListening(false);}else startListening();}} aria-label={listening?t.stopListening:t.tapToSpeak}>{listening?t.stopListening:t.tapToSpeak}</button>
     <p className="hint">{listening?t.listening:active?t.waiting:t.tryHint}</p>
-    <form onSubmit={e=>{e.preventDefault();void ask();}}><input value={question} onChange={e=>setQuestion(e.target.value)} placeholder={active?t.placeholderAnswer:t.placeholderQuestion} aria-label={t.placeholderQuestion}/><button disabled={busy||!question.trim()} type="submit">{busy?t.thinking:active?t.answer:t.ask}</button></form>
+    <form onSubmit={e=>{e.preventDefault();void ask();}}><input ref={questionInputRef} value={question} onChange={e=>setQuestion(e.target.value)} placeholder={active?t.placeholderAnswer:t.placeholderQuestion} aria-label={t.placeholderQuestion}/><button disabled={busy||!question.trim()} type="submit">{busy?t.thinking:active?t.answer:t.ask}</button></form>
     <div className="convControls">
      {!active&&<button onClick={startSymptomCheck} disabled={busy}>{t.startSymptom}</button>}
      {active&&<button onClick={repeatQuestion} disabled={busy}>{t.repeatQuestion}</button>}

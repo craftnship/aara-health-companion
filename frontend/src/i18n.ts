@@ -48,7 +48,7 @@ export type Strings = {
   status: Record<'active' | 'completed' | 'escalated' | 'cancelled', string>;
   labels: Record<'health' | 'medicine' | 'list' | 'dose' | 'safety' | 'urgent' | 'profile', string>;
   noSynthesis: string; noVoice: string; speechError: (e: string) => string; noRecognition: string;
-  micError: (code: string) => string; preferenceNotSaved: string;
+  micError: (code: string) => string; speechServiceHint: string; preferenceNotSaved: string;
 };
 
 const ta: Strings = {
@@ -83,8 +83,11 @@ const ta: Strings = {
     'language-not-supported': 'இந்த உலாவியில் தமிழ் குரல் அடையாளம் கிடைக்கவில்லை. தட்டச்சு செய்யவும், அல்லது Chrome-ஐ முயற்சிக்கவும்.',
     'not-allowed': 'மைக்ரோஃபோன் அனுமதி மறுக்கப்பட்டது. உலாவி அமைப்புகளில் அனுமதி கொடுக்கவும், அல்லது தட்டச்சு செய்யவும்.',
     'no-speech': 'குரல் கேட்கவில்லை. மீண்டும் தட்டி பேசவும், அல்லது தட்டச்சு செய்யவும்.',
-    network: 'குரல் அடையாளத்திற்கு இணைய இணைப்பு தேவை. தட்டச்சு செய்யவும்.',
+    network: 'உங்கள் உலாவியால் அதன் குரல் அடையாளச் சேவையைப் பயன்படுத்த முடியவில்லை. இது உலாவி அல்லது நெட்வொர்க் வரம்பு, ஆராவின் பிழை அல்ல — Brave, செயலிக்குள் திறக்கும் அல்லது உட்பொதிந்த உலாவிகளில், அல்லது Google குரல் சேவை தடுக்கப்பட்ட நெட்வொர்க்குகளில் இது அடிக்கடி நடக்கும். டெஸ்க்டாப் Chrome அல்லது Edge-ஐ முயற்சிக்கவும், அல்லது கீழே தட்டச்சு செய்யவும்.',
+    'service-not-allowed': 'இந்த உலாவி இங்கு குரல் அடையாளத்தை அனுமதிக்கவில்லை. டெஸ்க்டாப் Chrome அல்லது Edge-ஐ முயற்சிக்கவும், அல்லது தட்டச்சு செய்யவும்.',
+    'audio-capture': 'மைக்ரோஃபோன் கிடைக்கவில்லை. மைக் இணைக்கப்பட்டு அனுமதி உள்ளதா எனச் சரிபார்க்கவும், அல்லது தட்டச்சு செய்யவும்.',
   } as Record<string, string>)[c] ?? `மைக்ரோஃபோன் பிழை: ${c}. தட்டச்சு செய்யலாம்.`,
+  speechServiceHint: 'இது உட்பொதிந்த அல்லது தனியுரிமை உலாவி போலத் தெரிகிறது; இவற்றில் பொதுவாக குரல் அடையாளச் சேவை இருக்காது. மைக்கைப் பயன்படுத்த இந்தப் பக்கத்தை டெஸ்க்டாப் Chrome அல்லது Edge-இல் திறக்கவும்.',
   preferenceNotSaved: 'மொழி விருப்பத்தை சேவையகத்தில் சேமிக்க முடியவில்லை; இந்தச் சாதனத்தில் மட்டும் நினைவில் வைக்கப்படும்.',
 };
 
@@ -119,8 +122,11 @@ const hi: Strings = {
     'language-not-supported': 'इस ब्राउज़र में हिन्दी आवाज़ पहचान उपलब्ध नहीं है। अपना सवाल लिखिए, या Chrome आज़माइए।',
     'not-allowed': 'माइक्रोफ़ोन की अनुमति नहीं मिली। ब्राउज़र सेटिंग में अनुमति दीजिए, या लिखकर पूछिए।',
     'no-speech': 'कोई आवाज़ सुनाई नहीं दी। फिर से टैप करके बोलिए, या लिखिए।',
-    network: 'आवाज़ पहचान के लिए इंटरनेट कनेक्शन चाहिए। कृपया लिखकर पूछिए।',
+    network: 'आपका ब्राउज़र अपनी आवाज़-पहचान सेवा का इस्तेमाल नहीं कर पाया। यह ब्राउज़र या नेटवर्क की सीमा है, आरा की गड़बड़ी नहीं — अक्सर Brave, ऐप के अंदर खुलने वाले या एम्बेडेड ब्राउज़र में, या ऐसे नेटवर्क पर होता है जहाँ Google की आवाज़-सेवा बंद हो। डेस्कटॉप Chrome या Edge आज़माइए, या नीचे लिखकर पूछिए।',
+    'service-not-allowed': 'यह ब्राउज़र यहाँ आवाज़ पहचान की अनुमति नहीं देता। डेस्कटॉप Chrome या Edge आज़माइए, या लिखकर पूछिए।',
+    'audio-capture': 'कोई माइक्रोफ़ोन नहीं मिला। जाँचिए कि माइक जुड़ा है और अनुमति दी गई है, या लिखकर पूछिए।',
   } as Record<string, string>)[c] ?? `माइक्रोफ़ोन में गड़बड़ी: ${c}। आप लिखकर पूछ सकती हैं।`,
+  speechServiceHint: 'यह एम्बेडेड या प्राइवेसी वाला ब्राउज़र लगता है, जिसमें आम तौर पर आवाज़ पहचान सेवा नहीं होती। माइक इस्तेमाल करने के लिए यह पेज डेस्कटॉप Chrome या Edge में खोलिए।',
   preferenceNotSaved: 'भाषा की पसंद सर्वर पर सेव नहीं हो सकी; यह सिर्फ़ इस डिवाइस पर याद रखी जाएगी।',
 };
 
@@ -155,8 +161,11 @@ const en: Strings = {
     'language-not-supported': 'Speech recognition for this language is not available in this browser. Type instead, or try Chrome.',
     'not-allowed': 'Microphone permission was denied. Allow it in your browser settings, or type instead.',
     'no-speech': 'No speech was heard. Tap and speak again, or type instead.',
-    network: 'Speech recognition needs an internet connection. Please type instead.',
+    network: "Your browser couldn't use its speech recognition service. This is a browser or network limitation, not a problem with Aara — it often happens in Brave, in-app or embedded browsers, or on networks that block Google's speech service. Try desktop Chrome or Edge, or type your question below.",
+    'service-not-allowed': "This browser doesn't allow speech recognition here. Try desktop Chrome or Edge, or type your question below.",
+    'audio-capture': 'No microphone was found. Check that one is connected and allowed, or type instead.',
   } as Record<string, string>)[c] ?? `Microphone error: ${c}. You can type instead.`,
+  speechServiceHint: 'This looks like an embedded or privacy-focused browser, which usually has no speech recognition service. Open the page in desktop Chrome or Edge to use the microphone.',
   preferenceNotSaved: 'Could not save the language preference on the server; it is remembered on this device only.',
 };
 
