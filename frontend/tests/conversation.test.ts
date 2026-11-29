@@ -93,3 +93,14 @@ test('patient never sees the internal "unknown" label', () => {
     assert.ok(!/unknown|_/.test(answerLabel({ ...unknownResponse, intent })), intent);
   }
 });
+
+test('chat-bubble replay speaks the stored speech-optimised text, falling back to the displayed text', async () => {
+  const { speechTextFor } = await import('../src/speech.ts');
+  const medTurn = { role: 'aara' as const, questionType: 'onset', at: 't',
+    text: 'வணக்கம் மீனாட்சி அம்மா! ... Metformin 500 mg. அதை மதியம் 1 மணிக்கு (13:00) எடுத்துக்கொள்ள வேண்டும்.',
+    speech: 'வணக்கம் மீனாட்சி அம்மா! ... Metformin 500 மில்லிகிராம். அதை மதியம் ஒரு மணிக்கு எடுத்துக்கொள்ள வேண்டும்.' };
+  const spoken = speechTextFor({ reply: medTurn.text, speech: medTurn.speech });
+  assert.ok(spoken.includes('மதியம் ஒரு மணிக்கு') && !/\d{1,2}:\d{2}/.test(spoken));
+  assert.ok(spoken.includes('Metformin 500'));
+  assert.equal(speechTextFor({ reply: Q_ONSET, speech: undefined }), Q_ONSET);
+});

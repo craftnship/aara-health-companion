@@ -124,7 +124,7 @@ function App(){
      {conversation.turns.map((t,i)=><div key={i} className={'bubble '+t.role}>
       <span className="who">{t.role==='aara'?'Aara':'You'}</span>
       <p lang={language}>{t.text}</p>
-      {t.role==='aara'&&<button className="replayTurn" onClick={()=>void speak(t.text,language)} aria-label="Replay this message">▶</button>}
+      {t.role==='aara'&&<button className="replayTurn" onClick={()=>void speak(speechTextFor({reply:t.text,speech:t.speech}),language)} aria-label="Replay this message">▶</button>}
      </div>)}
      <div ref={chatEndRef}/>
      <p className="chatNote">Predefined rules only — not a clinically validated triage system. Aara does not diagnose or change medicines.</p>

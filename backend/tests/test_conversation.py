@@ -507,3 +507,19 @@ def test_fallback_ignores_stale_conversations(client, monkeypatch):
     monkeypatch.setattr(main, "ACTIVE_CONVERSATION_WINDOW", main.timedelta(seconds=-1))
     assert say(client, "அரை மணி நேரமா")["intent"] == "unknown"
     assert client.get(f"/api/conversations/{cid}").json()["conversation"]["stage"] == "ask_onset"
+
+
+def test_turn_replay_uses_speech_optimised_medication_text(client):
+    cid = say(client, DEMO_OPEN)["conversationId"]
+    r = say(client, "என் அடுத்த மாத்திரை எப்போ?", cid)
+    turn = r["conversation"]["turns"][-1]
+    assert turn["text"] == r["reply"] and turn["speech"] == r["speech"]
+    assert "(13:00)" in turn["text"] and "Metformin 500 mg" in turn["text"]       # display keeps exact data
+    assert "மதியம் ஒரு மணிக்கு" in turn["speech"] and not re.search(r"\d{1,2}:\d{2}", turn["speech"])
+    assert "Metformin 500 மில்லிகிராம்" in turn["speech"]                         # same name and dose, spoken unit
+    assert turn["speech"].endswith(Q_ONSET)
+    # Stored turns survive reload with their speech text.
+    stored = client.get(f"/api/conversations/{cid}").json()["conversation"]["turns"][-1]
+    assert stored["speech"] == turn["speech"]
+    # Turns whose speech equals the text don't duplicate it.
+    assert "speech" not in r["conversation"]["turns"][1]

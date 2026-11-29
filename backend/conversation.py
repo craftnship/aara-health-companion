@@ -417,8 +417,11 @@ def new_state(patient: dict, language: str, now: datetime) -> dict:
             "attempts": {}, "turns": [], "summarySaved": False, "createdAt": ts, "updatedAt": ts}
 
 
-def _add_turn(state, role, text, now, question_type=None):
-    state["turns"].append({"role": role, "text": text, "questionType": question_type, "at": now.isoformat()})
+def _add_turn(state, role, text, now, question_type=None, speech=None):
+    turn = {"role": role, "text": text, "questionType": question_type, "at": now.isoformat()}
+    if speech and speech != text:
+        turn["speech"] = speech  # speech-optimised form (e.g. Tamil time words) for per-turn replay
+    state["turns"].append(turn)
     state["updatedAt"] = now.isoformat()
 
 
@@ -438,7 +441,7 @@ def current_question(state: dict, lang: str, patient: dict) -> Optional[str]:
 def _ask(state, reply_text, lang, now, event="question", safety="follow_up", speech=None) -> Reply:
     qtype = STAGE_QUESTION_TYPE.get(state["stage"])
     state["safetyLevel"] = state["safetyLevel"] if state["safetyLevel"] in ("seek_care", "urgent") else safety
-    _add_turn(state, "aara", reply_text, now, qtype)
+    _add_turn(state, "aara", reply_text, now, qtype, speech=speech)
     return Reply(reply_text, speech or reply_text, qtype, state["safetyLevel"], True, event=event)
 
 

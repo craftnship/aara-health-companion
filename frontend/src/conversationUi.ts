@@ -1,6 +1,6 @@
 // Pure conversation-state helpers for the Aara UI (unit tested with `node --test`).
 
-export type Turn = { role: 'patient' | 'aara'; text: string; questionType: string | null; at: string };
+export type Turn = { role: 'patient' | 'aara'; text: string; speech?: string; questionType: string | null; at: string };
 export type ConversationStatus = 'active' | 'completed' | 'escalated' | 'cancelled';
 export type Conversation = {
   id: string; symptom: string | null; stage: string; status: ConversationStatus;
