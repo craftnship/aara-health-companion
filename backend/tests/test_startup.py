@@ -172,3 +172,16 @@ def test_env_example_documents_optional_only():
     text = _read(ROOT / ".env.example")
     assert "NO environment variables or API keys" in text
     assert not re.search(r"^[A-Z_]+=", text, re.M), "all settings in .env.example must be commented out"
+
+
+def test_no_key_hindi_workflows(fresh):
+    with TestClient(app) as client:
+        assert client.put("/api/patient/preferences", json={"language": "hi-IN"}).json()["language"] == "hi-IN"
+        r = client.post("/api/ask", json={"text": "मेरी अगली दवाई कब लेनी है?", "language": "hi-IN"}).json()
+        assert r["intent"] == "next_medication" and r["mode"] == "no-key-demo" and r["reply"].startswith("नमस्ते मीनाक्षी जी!")
+        r = client.post("/api/ask", json={"text": "मुझे चक्कर आ रहे हैं", "language": "hi-IN"}).json()
+        cid = r["conversationId"]
+        r = client.post("/api/ask", json={"text": "आधे घंटे से", "language": "hi-IN", "conversationId": cid}).json()
+        assert r["questionType"] == "red_flags"
+        r = client.post("/api/ask", json={"text": "सीने में दर्द है", "language": "hi-IN", "conversationId": cid}).json()
+        assert r["safetyLevel"] == "urgent"

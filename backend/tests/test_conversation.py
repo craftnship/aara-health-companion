@@ -9,7 +9,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 import conversation as conv
-from main import PATIENT, answer, app
+from main import MEDICATIONS, PATIENT, answer, app, tamil_strength_spoken, tamil_time_spoken
 
 IST = ZoneInfo("Asia/Kolkata")
 NOW = datetime(2026, 11, 28, 12, 0, tzinfo=IST)
@@ -517,9 +517,11 @@ def test_turn_replay_uses_speech_optimised_medication_text(client):
     r = say(client, "என் அடுத்த மாத்திரை எப்போ?", cid)
     turn = r["conversation"]["turns"][-1]
     assert turn["text"] == r["reply"] and turn["speech"] == r["speech"]
-    assert "(13:00)" in turn["text"] and "Metformin 500 mg" in turn["text"]       # display keeps exact data
-    assert "மதியம் ஒரு மணிக்கு" in turn["speech"] and not re.search(r"\d{1,2}:\d{2}", turn["speech"])
-    assert "Metformin 500 மில்லிகிராம்" in turn["speech"]                         # same name and dose, spoken unit
+    # Independent of the wall clock: whichever medicine is next, display keeps exact data, speech uses words.
+    med = next(m for m in MEDICATIONS if m["name"] in turn["text"])
+    assert f"({med['time']})" in turn["text"] and f"{med['name']} {med['strength']}" in turn["text"]
+    assert tamil_time_spoken(med["time"]) in turn["speech"] and not re.search(r"\d{1,2}:\d{2}", turn["speech"])
+    assert tamil_strength_spoken(med["strength"]) in turn["speech"]    # same name and dose, spoken unit
     assert turn["speech"].endswith(Q_ONSET)
     # Stored turns survive reload with their speech text.
     stored = client.get(f"/api/conversations/{cid}").json()["conversation"]["turns"][-1]

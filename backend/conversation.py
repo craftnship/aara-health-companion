@@ -23,6 +23,8 @@ from typing import Callable, Optional
 
 DISCLAIMER_EN = ("Patient-reported information collected by a rule-based prototype. "
                  "Not a diagnosis and not a clinically validated triage assessment.")
+DISCLAIMER_HI = ("सिर्फ़ मरीज़ द्वारा बताई गई जानकारी; नियम-आधारित प्रोटोटाइप। "
+                 "यह बीमारी का निदान नहीं है और चिकित्सकीय रूप से प्रमाणित आकलन भी नहीं है।")
 DISCLAIMER_TA = ("நோயாளி சொன்ன தகவல் மட்டும்; விதிமுறை அடிப்படையிலான முன்மாதிரி. "
                  "இது நோய் கண்டறிதல் அல்ல; மருத்துவ ரீதியாக சரிபார்க்கப்பட்ட மதிப்பீடும் அல்ல.")
 EMERGENCY_NUMBER = "108"
@@ -34,6 +36,9 @@ EMERGENCY_NUMBER = "108"
 def normalize(text: str) -> str:
     text = unicodedata.normalize("NFC", text or "").lower()
     text = text.replace("’", "'").replace("‌", "").replace("‍", "")
+    # Devanagari: drop the nukta (ड़ -> ड, फ़ -> फ) and fold chandrabindu into anusvara (ँ -> ं) so typed and
+    # voice-transcribed Hindi spellings match the same patterns. Patterns below are written in this folded form.
+    text = text.replace("़", "").replace("ँ", "ं")
     return re.sub(r"\s+", " ", text).strip()
 
 
@@ -278,8 +283,80 @@ SAVE_YES = [r"^(?:ஆமா|ஆமாம்|ஆம்|ஆமாங்க)", r"�
 SAVE_NO = [r"வேண்டாம்", r"வேணாம்", r"இல்ல", r"\bno\b", r"\bnope\b", r"\bdon'?t\b", r"\bvendam", r"\bvenam", r"\billa", r"\bnot now\b"]
 
 
+
+# --------------------------------------------------------------------------
+# Hindi / Hinglish rules (extend the lists above; Tamil and English rules are unchanged)
+# Patterns are written in normalize()'s folded form: no nukta, anusvara instead of chandrabindu.
+# --------------------------------------------------------------------------
+
+TA_NEG = TA_NEG[:-1] + r"|नही|\bnahi|\bnahin|\bnai\b)"
+TA_AFFIRM_VERB = TA_AFFIRM_VERB[:-1] + r"|(?:^|\s)(?:है|हैं|हूं|था|थी|थे)(?=$|[\s,.!?।])|\bhai\b|\bhain\b|\braha\b|\brahi\b)"
+UNCERTAIN += [r"पता\s*नही", r"मालूम\s*नही", r"पक्का\s*नही", r"शायद", r"कह\s*नही\s*सक", r"लगता\s*है", r"\bpata\s*nahi",
+              r"\bmaloom\s*nahi", r"\bpakka\s*nahi", r"\bshayad", r"\blagta\s*hai"]
+AFFIRM += [r"^(?:हां|जी\s*हां|हां\s*जी)", r"थोडा", r"थोडी", r"\bhan\s*ji\b", r"\bji\s*haan\b", r"\bthoda", r"\bthodi"]
+GLOBAL_NEG += [r"कुछ\s*(?:भी\s*)?नही", r"कोई\s*(?:भी\s*)?नही", r"इनमें\s*से\s*(?:कोई|कुछ)\s*(?:भी\s*)?नही", r"ऐसा\s*कुछ\s*नही",
+               r"बिल्कुल\s*नही", r"\bkuch\s*(?:bhi\s*)?nahi", r"\bkoi\s*(?:bhi\s*)?nahi", r"\bbilkul\s*nahi"]
+NEG_ONLY_TOKENS = NEG_ONLY_TOKENS[:-1] + r"|नहीं|नही|ना|nahi|nahin|nai)"
+FILLER_TOKENS = FILLER_TOKENS[:-1] + r"|आरा|जी|ji|मुझे|mujhe|है|hai|ऐसा|aisa|कुछ|kuch|कोई|koi|भी|bhi|बिल्कुल|bilkul|तो|to)"
+
+PRESYNCOPE_HI = [r"बेहोशी\s*(?:जैसा|जैसी|सी)", r"बेहोश\s*होने\s*(?:जैसा|जैसी|वाली|वाला)", r"आंखों\s*के\s*आगे\s*अंधेरा",
+                 r"\bbehoshi\s*(?:jaisa|jaisi|si)", r"\bbehosh\s*hone\s*(?:jaisa|wali|wala)"]
+PRESYNCOPE += PRESYNCOPE_HI
+SYMPTOM_PATTERNS["dizziness"] += [r"चक्कर", r"सि?र\s*(?:घूम|घुम|चकरा)", r"\bchakk?ar", r"\bs(?:i|a)r\s*gh?u?oo?m", r"\bs(?:i|a)r\s*ghum"] + PRESYNCOPE_HI
+SYMPTOM_PATTERNS["headache"] += [r"सि?र\s*(?:में\s*)?(?:बहुत\s*)?दर्द", r"सि?रदर्द", r"\bs(?:i|a)r\s*(?:mein|me|main)?\s*(?:bahut\s*)?dard",
+                                 r"\bs(?:i|a)rdard"]
+GENERAL_UNWELL += [r"तबी?यत\s*(?:ठीक\s*)?नही", r"तबी?यत\s*खराब", r"लक्षण", r"बीमार", r"\btabiy?at\s*(?:theek\s*)?nahi", r"\btabiy?at\s*kharab"]
+
+WARNING_PATTERNS["chest_pain"] += [r"(?:सीने|सीना|छाती)\s*(?:में\s*)?(?:बहुत\s*)?(?:दर्द|जकड|भारीपन|दबाव)",
+                                   r"\b(?:seene|sine|seena|chhati|chati)\s*(?:mein|me|main)?\s*(?:dard|jakad|bharipan)"]
+WARNING_PATTERNS["breathing"] += [r"सांस", r"श्वास", r"दम\s*घुट", r"\bsaa?ns", r"\bsaa?s\s*(?:lene|nahi|phool|ful)", r"\bdam\s*ghut"]
+WARNING_PATTERNS["fainting"] += [r"बेहोश", r"होश\s*खो", r"\bbehosh", r"\bhosh\s*kho"]
+WARNING_PATTERNS["speech"] += [r"बोलने\s*में\s*(?:दिक्कत|परेशानी|तकलीफ|मुश्किल)", r"बोल\s*नही\s*पा", r"(?:जुबान|जबान|आवाज)\s*(?:लडखडा|अटक)",
+                               r"लडखडा", r"\bbolne\s*(?:mein|me|main)\s*(?:dikkat|pareshani|taklif)", r"\bbol\s*nahi\s*pa"]
+WARNING_PATTERNS["one_sided_weakness"] += [r"एक\s*(?:तरफ|ओर|साइड)\S*\s*(?:\S+\s*){0,3}?(?:कमजोर|सुन्न|लकवा)",
+                                           r"(?:कमजोर|सुन्न)\S*\s*(?:\S+\s*){0,4}?एक\s*(?:तरफ|ओर|साइड)", r"(?:चेहरा|मुंह)\s*(?:टेढा|लटक)",
+                                           r"लकवा", r"\bek\s*(?:taraf|side)\S*\s*(?:\S+\s*){0,3}?(?:kamzor|kamjor|sunn)", r"\blakwa"]
+_HI_RED_FLAG_COMMON = {
+    "chest_pain": [r"सीन", r"छाती", r"\bseene", r"\bchhati"],
+    "speech": [r"बोलने", r"जुबान", r"आवाज", r"\bbolne"],
+    "one_sided_weakness": [r"कमजोर", r"सुन्न", r"एक\s*तरफ", r"लकवा", r"\bkamzor", r"\bkamjor", r"\bek\s*taraf"],
+}
+for _symptom in ("dizziness", "headache"):
+    for _flag, _pats in _HI_RED_FLAG_COMMON.items():
+        RED_FLAG_EXTRA[_symptom][_flag] += _pats
+RED_FLAG_EXTRA["headache"]["sudden_severe_headache"] += [r"अचानक", r"बहुत\s*तेज", r"असहनीय", r"सहन\s*नही", r"\bachanak", r"\bbahut\s*tez"]
+RED_FLAG_EXTRA["headache"]["stiff_neck"] += [r"गर्दन", r"\bgardan"]
+RED_FLAG_EXTRA["headache"]["fever"] += [r"बुखार", r"\bbukhar"]
+RED_FLAG_EXTRA["headache"]["confusion"] += [r"उलझन", r"भ्रम", r"\bul(?:a)?jhan"]
+RED_FLAG_EXTRA["headache"]["vision_change"] += [r"धुंधला", r"नजर", r"दिखाई\s*नही", r"\bdhundhla", r"\bna(?:z|j)ar"]
+
+ONSET_PATTERNS += [r"आधा", r"आधे", r"घंट", r"मिनट", r"दिन", r"हफ्त", r"महीन", r"सुबह", r"दोपहर", r"शाम", r"रात", r"कल", r"आज", r"अभी",
+                   r"देर", r"पहले", r"\bghant", r"\baadh", r"\bdin\b", r"\bsubah", r"\bkal\b", r"\babhi\b", r"\bder\b", r"\bpehle", r"\bsham\b", r"\braat\b"]
+STILL_PRESENT += [r"अभी\s*भी", r"अब\s*भी", r"अभी\s*तक", r"^(?:हां|जी\s*हां)", r"आ\s*रहे\s*है", r"घूम\s*रहा", r"हो\s*रहा", r"\babhi\s*(?:bhi|tak)",
+                  r"\bab\s*bhi", r"\baa\s*rahe"]
+RESOLVED += [r"रुक\s*गय", r"बंद\s*हो\s*गय", r"ठीक\s*हो\s*गय", r"अब\s*नही", r"चला\s*गया", r"कम\s*हो\s*गय", r"\bruk\s*gay", r"\bab\s*nahi",
+             r"\btheek\s*ho\s*gay"]
+MED_CHANGE_OR_CAUSE += [r"साइड\s*इफेक्ट", r"दुष्प्रभाव", r"(?:की|के)\s*(?:वजह|कारण)", r"क्यों", r"(?:दवा|गोली)\S*\s*(?:की\s*)?(?:वजह|कारण|से)\b",
+                        r"(?:दवा|गोली)\S*\s*(?:को\s*)?(?:बंद|छोड|कम|बदल)", r"(?:बंद|छोड|कम|बदल)\s*(?:कर\s*)?(?:दूं|दू|दें|सकती|सकता)",
+                        r"\bkyu?o?n\b", r"\bwajah", r"\bdawai\S*\s*(?:band|chhod|kam)"]
+REPEAT_CMDS += [r"(?:फिर\s*से|दोबारा|एक\s*बार\s*और)(?:\s*(?:बोलिए|बोलो|कहिए|कहो|पूछिए|बताइए|सुनाइए))?(?:\s*(?:ना|जी|प्लीज))?",
+                r"समझ\s*नही\s*आया", r"(?:phir\s*se|dobara)(?:\s*(?:boliye|bolo|kahiye|batao))?", r"samajh\s*nahi\s*aaya"]
+CANCEL_CMDS += [r"(?:रद्द|कैंसल)(?:\s*(?:करो|कीजिए|करें|कर\s*दो|कर\s*दीजिए))?", r"(?:बंद|बस)(?:\s*(?:करो|कीजिए|कर\s*दो|कर\s*दीजिए))?",
+                r"बातचीत\s*(?:बंद|रोक)\S*(?:\s*\S+)?", r"रहने\s*दो", r"(?:band|bas)\s*karo", r"rehne\s*do"]
+SAVE_YES += [r"^(?:हां|जी\s*हां|हां\s*जी)", r"ठीक\s*है", r"सेव", r"सहेज", r"कर\s*दो", r"कर\s*दीजिए", r"\btheek\s*hai", r"\bkar\s*do"]
+SAVE_NO += [r"नही", r"मत\b", r"रहने\s*दो", r"\bnahi", r"\bmat\b"]
+
+SYMPTOM_LABELS["dizziness"]["hi"] = "चक्कर"
+SYMPTOM_LABELS["headache"]["hi"] = "सिरदर्द"
+for _flag, _label in {"chest_pain": "सीने में दर्द", "breathing": "सांस लेने में तकलीफ़", "fainting": "बेहोशी",
+                      "speech": "बोलने में परेशानी", "one_sided_weakness": "शरीर के एक तरफ़ कमज़ोरी",
+                      "sudden_severe_headache": "अचानक बहुत तेज़ सिरदर्द", "stiff_neck": "गर्दन में अकड़न", "fever": "बुखार",
+                      "confusion": "उलझन", "vision_change": "नज़र में बदलाव", "unspecified_warning_sign": "ख़तरे का लक्षण"}.items():
+    FLAG_LABELS[_flag]["hi"] = _label
+
+
 def _wake_stripped(t: str) -> str:
-    t = re.sub(r"^(?:ஆரா|aara|hey aara|ஹே ஆரா)[\s,.!]*", "", t)
+    t = re.sub(r"^(?:ஆரா|आरा|aara|hey aara|ஹே ஆரா)[\s,.!]*", "", t)
     return re.sub(r"[.,!?।]+", " ", t).strip()
 
 
@@ -316,13 +393,19 @@ def parse_save_answer(text: str) -> str:
 # --------------------------------------------------------------------------
 
 def _name(patient, lang):
-    return f"{patient['name_ta']} அம்மா" if lang == "ta" else patient["name"].split(" ")[0]
+    if lang == "ta":
+        return f"{patient['name_ta']} அம்மா"
+    if lang == "hi":
+        return f"{patient.get('name_hi', patient['name'].split(' ')[0])} जी"
+    return patient["name"].split(" ")[0]
 
 
 def _flag_list(flags, lang):
     labels = [FLAG_LABELS[f][lang] for f in flags]
     if lang == "ta":
         return ", ".join(labels)
+    if lang == "hi":
+        return labels[0] if len(labels) == 1 else ", ".join(labels[:-1]) + " और " + labels[-1]
     return labels[0] if len(labels) == 1 else ", ".join(labels[:-1]) + " and " + labels[-1]
 
 
@@ -382,7 +465,34 @@ def msg(key: str, lang: str, patient: dict, **kw) -> str:
         "back_to_question": "Now, back to my question:",
         "repeat_prefix": "Let me ask again:",
     }
-    text = (ta if lang == "ta" else en)[key]
+    hi = {
+        "ask_symptom": f"{n}, आपको क्या तकलीफ़ हो रही है? जैसे, 'मुझे चक्कर आ रहे हैं' या 'मेरे सिर में दर्द है' कहिए।",
+        "ask_symptom_clarify": "माफ़ कीजिए, मुझे ठीक से समझ नहीं आया। इस डेमो में सिर्फ़ चक्कर और सिरदर्द के बारे में सवाल पूछे जा सकते हैं। आपको चक्कर आ रहे हैं या सिर में दर्द है?",
+        "unsupported": f"माफ़ कीजिए, इस डेमो में इस तकलीफ़ के बारे में सवाल नहीं पूछे जा सकते। आज ही अपने डॉक्टर को बताइए। अगर सीने में दर्द, सांस लेने में तकलीफ़, बेहोशी, बोलने में परेशानी या शरीर के एक तरफ़ कमज़ोरी हो, तो तुरंत {EMERGENCY_NUMBER} पर कॉल कीजिए।",
+        "onset_dizziness": f"{n}, चक्कर कब से आ रहे हैं? क्या अभी भी चक्कर आ रहे हैं?",
+        "onset_headache": f"{n}, सिरदर्द कब से है? क्या अभी भी दर्द हो रहा है?",
+        "onset_clarify_dizziness": "माफ़ कीजिए, मुझे ठीक से समझ नहीं आया। चक्कर कितनी देर से आ रहे हैं? जैसे, 'आधे घंटे से' या 'सुबह से' कहिए।",
+        "onset_clarify_headache": "माफ़ कीजिए, मुझे ठीक से समझ नहीं आया। सिरदर्द कितनी देर से है? जैसे, 'आधे घंटे से' या 'सुबह से' कहिए।",
+        "onset_skip": "कोई बात नहीं।",
+        "red_flags_dizziness": "क्या आपको सीने में दर्द, सांस लेने में तकलीफ़, बेहोशी, बोलने में परेशानी, या शरीर के एक तरफ़ कमज़ोरी है?",
+        "red_flags_headache": "क्या आपको अचानक बहुत तेज़ सिरदर्द, गर्दन में अकड़न, बुखार, उलझन, नज़र में बदलाव, बोलने में परेशानी, या शरीर के एक तरफ़ कमज़ोरी है?",
+        "red_flags_clarify": "माफ़ कीजिए, मुझे आपका जवाब पक्के तौर पर समझ नहीं आया, और यह ज़रूरी सवाल है। इनमें से कुछ भी हो तो 'हाँ' कहिए, और कुछ भी न हो तो 'नहीं' कहिए।",
+        "red_flags_partial": "ठीक है, आपने बताया कि {denied} नहीं है। बाक़ी लक्षणों के बारे में भी बताइए: इनमें से कुछ भी हो तो 'हाँ' कहिए, और कुछ भी न हो तो 'नहीं' कहिए।",
+        "red_flags_unclear_final": f"आपके जवाब से मैं पक्के तौर पर नहीं कह सकती कि कोई ख़तरे का लक्षण नहीं है। कृपया अभी अपने डॉक्टर या नज़दीकी अस्पताल से संपर्क कीजिए। अगर सीने में दर्द, सांस लेने में तकलीफ़, बेहोशी, बोलने में परेशानी या शरीर के एक तरफ़ कमज़ोरी हो, तो तुरंत {EMERGENCY_NUMBER} पर कॉल कीजिए। मैं डॉक्टर नहीं हूँ और इसका कारण नहीं बता सकती। अपनी दवाइयाँ ख़ुद से बंद या बदलिए मत।",
+        "guidance_dizziness": f"ठीक है, आपने बताया कि सीने में दर्द, सांस लेने में तकलीफ़, बेहोशी, बोलने में परेशानी या एक तरफ़ कमज़ोरी नहीं है। बताने के लिए धन्यवाद। अभी बैठकर या लेटकर आराम कीजिए, और अचानक मत उठिए। जब तक चक्कर आ रहे हों, अकेले मत चलिए, सीढ़ियाँ मत चढ़िए और गाड़ी मत चलाइए। घर के किसी सदस्य को अपने पास रहने के लिए कहिए। आज ही अपने डॉक्टर को इन चक्करों के बारे में बताइए। अगर चक्कर बढ़ें, ठीक न हों, या ऊपर बताया कोई ख़तरे का लक्षण दिखे, तो तुरंत {EMERGENCY_NUMBER} पर कॉल कीजिए। मैं डॉक्टर नहीं हूँ और इसका कारण नहीं बता सकती। अपनी दवाइयाँ ख़ुद से बंद या बदलिए मत।",
+        "guidance_headache": f"ठीक है, आपने बताया कि इनमें से कोई ख़तरे का लक्षण नहीं है। बताने के लिए धन्यवाद। किसी शांत जगह पर आराम कीजिए। आज ही अपने डॉक्टर को इस सिरदर्द के बारे में बताइए। अगर दर्द बढ़े, ठीक न हो, या कोई ख़तरे का लक्षण दिखे, तो तुरंत {EMERGENCY_NUMBER} पर कॉल कीजिए। मैं डॉक्टर नहीं हूँ और इसका कारण नहीं बता सकती। डॉक्टर से पूछे बिना कोई नई दवा मत लीजिए, और अपनी दवाइयाँ बंद या बदलिए मत।",
+        "offer_summary": "क्या मैं इन लक्षणों का सारांश सेव कर दूँ, ताकि आप इसे अपने डॉक्टर को दिखा सकें?",
+        "offer_summary_clarify": "क्या सारांश सेव कर दूँ? कृपया 'हाँ' या 'नहीं' कहिए।",
+        "summary_saved": "ठीक है, आपके लक्षणों का सारांश सेव हो गया है। डॉक्टर से मिलते समय आप इसे दिखा सकती हैं। अपना ध्यान रखिए!",
+        "summary_declined": "ठीक है, मैंने सारांश सेव नहीं किया। ज़रूरत हो तो बाद में 'सारांश सेव करें' बटन दबा सकती हैं। अपना ध्यान रखिए!",
+        "summary_saved_inline": "ठीक है, अब तक आपने जो बताया, उसका सारांश मैंने सेव कर दिया है।",
+        "emergency": f"{n}, आपने जो {{flags}} बताया, वह इमरजेंसी का संकेत हो सकता है। और सवालों का इंतज़ार मत कीजिए। अभी {EMERGENCY_NUMBER} पर कॉल कीजिए, या पास के किसी व्यक्ति से कहिए कि आपको तुरंत नज़दीकी अस्पताल ले जाएँ। ख़ुद गाड़ी मत चलाइए। मदद आने तक बैठकर या लेटकर आराम कीजिए।",
+        "cancelled": "ठीक है, मैंने यह बातचीत रोक दी है। जब भी ज़रूरत हो, फिर से बताइए। अगर तकलीफ़ बढ़े, तो तुरंत डॉक्टरी मदद लीजिए।",
+        "no_cause": "मैं नहीं बता सकती कि ऐसा क्यों हो रहा है; मैं डॉक्टर नहीं हूँ। अपनी दवाइयाँ ख़ुद से बंद, कम या बदलिए मत। इस बारे में अपने डॉक्टर से पूछिए।",
+        "back_to_question": "अब मेरे सवाल पर लौटते हैं:",
+        "repeat_prefix": "मैं फिर से पूछती हूँ:",
+    }
+    text = {"ta": ta, "hi": hi}.get(lang, en)[key]
     return text.format(**kw) if kw else text
 
 
@@ -406,7 +516,8 @@ class Reply:
 
 
 def _lang(language: str) -> str:
-    return "ta" if (language or "ta").lower().startswith("ta") else "en"
+    code = (language or "ta").lower()
+    return "ta" if code.startswith("ta") else "hi" if code.startswith("hi") else "en"
 
 
 def new_state(patient: dict, language: str, now: datetime) -> dict:
@@ -418,7 +529,7 @@ def new_state(patient: dict, language: str, now: datetime) -> dict:
 
 
 def _add_turn(state, role, text, now, question_type=None, speech=None):
-    turn = {"role": role, "text": text, "questionType": question_type, "at": now.isoformat()}
+    turn = {"role": role, "text": text, "questionType": question_type, "at": now.isoformat(), "language": state.get("language")}
     if speech and speech != text:
         turn["speech"] = speech  # speech-optimised form (e.g. Tamil time words) for per-turn replay
     state["turns"].append(turn)
@@ -601,12 +712,14 @@ def repeat(state: dict, language: str, patient: dict, now: datetime) -> Reply:
     if state["status"] != "active":
         raise ValueError("Conversation is not active")
     lang = _lang(language)
+    state["language"] = language
     return _ask(state, current_question(state, lang, patient), lang, now, event="repeat")
 
 
 def cancel(state: dict, language: str, patient: dict, now: datetime) -> Reply:
     if state["status"] != "active":
         raise ValueError("Conversation is not active")
+    state["language"] = language
     return _finish(state, msg("cancelled", _lang(language), patient), now, "cancelled", "cancelled")
 
 
@@ -618,19 +731,24 @@ def build_summary(state: dict, patient: dict, language: str, now: datetime) -> d
     lang = _lang(language)
     symptom = state["symptom"]
     a = state["answers"]
-    not_stated = {"ta": "சொல்லப்படவில்லை", "en": "not stated"}[lang]
-    still = {True: {"ta": "ஆம்", "en": "yes"}, False: {"ta": "இல்லை", "en": "no"}, None: {"ta": "சொல்லப்படவில்லை", "en": "not stated"}}
+    not_stated = {"ta": "சொல்லப்படவில்லை", "hi": "नहीं बताया गया", "en": "not stated"}[lang]
+    still = {True: {"ta": "ஆம்", "hi": "हाँ", "en": "yes"}, False: {"ta": "இல்லை", "hi": "नहीं", "en": "no"},
+             None: {"ta": "சொல்லப்படவில்லை", "hi": "नहीं बताया गया", "en": "not stated"}}
     red = {
-        "none_reported": {"ta": "கேட்கப்பட்ட அவசர அறிகுறிகள் எதுவும் இல்லை என்று நோயாளி சொன்னார்", "en": "patient denied the listed warning signs"},
-        "reported": {"ta": "அவசர அறிகுறி தெரிவிக்கப்பட்டது", "en": "warning sign reported"},
-        "unclear": {"ta": "பதில் தெளிவாக இல்லை — அவசர அறிகுறிகள் இல்லை என்று உறுதிப்படுத்தப்படவில்லை", "en": "answer unclear — absence of warning signs NOT confirmed"},
-        None: {"ta": "கேட்கப்படவில்லை", "en": "not yet asked"},
+        "none_reported": {"ta": "கேட்கப்பட்ட அவசர அறிகுறிகள் எதுவும் இல்லை என்று நோயாளி சொன்னார்", "hi": "मरीज़ ने पूछे गए ख़तरे के लक्षणों से इनकार किया",
+                          "en": "patient denied the listed warning signs"},
+        "reported": {"ta": "அவசர அறிகுறி தெரிவிக்கப்பட்டது", "hi": "ख़तरे का लक्षण बताया गया", "en": "warning sign reported"},
+        "unclear": {"ta": "பதில் தெளிவாக இல்லை — அவசர அறிகுறிகள் இல்லை என்று உறுதிப்படுத்தப்படவில்லை",
+                    "hi": "जवाब स्पष्ट नहीं — ख़तरे के लक्षण न होने की पुष्टि नहीं हुई", "en": "answer unclear — absence of warning signs NOT confirmed"},
+        None: {"ta": "கேட்கப்படவில்லை", "hi": "अभी पूछा नहीं गया", "en": "not yet asked"},
     }
     flags = [FLAG_LABELS[f][lang] for f in state["safetyFlags"]]
-    outcome = {"active": {"ta": "உரையாடல் நடந்துகொண்டிருக்கிறது", "en": "conversation in progress"},
-               "completed": {"ta": "பாதுகாப்பு வழிகாட்டுதல் வழங்கப்பட்டது; மருத்துவரிடம் தெரிவிக்க பரிந்துரைக்கப்பட்டது", "en": "safety guidance given; advised to inform doctor"},
-               "escalated": {"ta": "உடனடி அவசர உதவி நாட அறிவுறுத்தப்பட்டது", "en": "advised to seek emergency help immediately"},
-               "cancelled": {"ta": "நோயாளி உரையாடலை ரத்து செய்தார்", "en": "cancelled by patient"}}[state["status"]][lang]
+    outcome = {"active": {"ta": "உரையாடல் நடந்துகொண்டிருக்கிறது", "hi": "बातचीत जारी है", "en": "conversation in progress"},
+               "completed": {"ta": "பாதுகாப்பு வழிகாட்டுதல் வழங்கப்பட்டது; மருத்துவரிடம் தெரிவிக்க பரிந்துரைக்கப்பட்டது",
+                             "hi": "सुरक्षा सलाह दी गई; डॉक्टर को बताने की सलाह दी गई", "en": "safety guidance given; advised to inform doctor"},
+               "escalated": {"ta": "உடனடி அவசர உதவி நாட அறிவுறுத்தப்பட்டது", "hi": "तुरंत इमरजेंसी मदद लेने की सलाह दी गई",
+                             "en": "advised to seek emergency help immediately"},
+               "cancelled": {"ta": "நோயாளி உரையாடலை ரத்து செய்தார்", "hi": "मरीज़ ने बातचीत रद्द की", "en": "cancelled by patient"}}[state["status"]][lang]
     symptom_label = SYMPTOM_LABELS[symptom][lang] if symptom else not_stated
     fields = {
         "conversationId": state["id"], "patientId": state["patientId"], "patientName": patient["name"],
@@ -640,7 +758,7 @@ def build_summary(state: dict, patient: dict, language: str, now: datetime) -> d
         "warningSignsAnswer": a["redFlags"] or not_stated, "warningSignsResult": red[a["redFlagsResult"]][lang],
         "safetyFlags": flags, "safetyLevel": state["safetyLevel"], "outcome": outcome,
         "language": language, "createdAt": now.isoformat(),
-        "disclaimer": DISCLAIMER_TA if lang == "ta" else DISCLAIMER_EN,
+        "disclaimer": {"ta": DISCLAIMER_TA, "hi": DISCLAIMER_HI}.get(lang, DISCLAIMER_EN),
     }
     if lang == "ta":
         lines = [f"அறிகுறி சுருக்கம் — {patient['name']}", f"அறிகுறி: {symptom_label}"]
@@ -652,6 +770,15 @@ def build_summary(state: dict, patient: dict, language: str, now: datetime) -> d
         if flags:
             lines.append("தெரிவிக்கப்பட்ட அவசர அறிகுறிகள்: " + ", ".join(flags))
         lines += [f"முடிவு: {outcome}", DISCLAIMER_TA]
+    elif lang == "hi":
+        lines = [f"लक्षणों का सारांश — {patient['name']}", f"लक्षण: {symptom_label}"]
+        if fields["additionalSymptoms"]:
+            lines.append("और बताया: " + ", ".join(fields["additionalSymptoms"]))
+        lines += [f"कब से (मरीज़ के शब्दों में): {fields['onsetReported']}", f"क्या अभी भी है: {fields['stillPresent']}",
+                  f"ख़तरे के लक्षणों पर जवाब: {fields['warningSignsAnswer']} ({fields['warningSignsResult']})"]
+        if flags:
+            lines.append("बताए गए ख़तरे के लक्षण: " + ", ".join(flags))
+        lines += [f"नतीजा: {outcome}", DISCLAIMER_HI]
     else:
         lines = [f"Symptom summary — {patient['name']}", f"Symptom: {symptom_label}"]
         if fields["additionalSymptoms"]:

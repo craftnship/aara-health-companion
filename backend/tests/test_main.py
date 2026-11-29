@@ -104,9 +104,9 @@ def test_medication_details_are_exact():
     result = answer(ASK_TA, "ta-IN", SAT_NOON)
     assert result["medication"] == {
         "id": "metformin", "name": "Metformin", "strength": "500 mg", "time": "13:00",
-        "time_name_ta": "மதியம்", "day": "today", "date": "2026-11-28",
-        "weekday_ta": "சனிக்கிழமை", "weekday_en": "Saturday", "instruction": "After lunch",
-        "verified": True, "source": "synthetic verified schedule / scripted safety flows"}
+        "time_name_ta": "மதியம்", "time_name_hi": "दोपहर", "day": "today", "date": "2026-11-28",
+        "weekday_ta": "சனிக்கிழமை", "weekday_hi": "शनिवार", "weekday_en": "Saturday", "instruction": "After lunch",
+        "verified": True, "source": "synthetic verified schedule / scripted safety flows", "confirmed_at": None}
 
 
 def test_tomorrow_date_rolls_over():

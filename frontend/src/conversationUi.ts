@@ -1,6 +1,7 @@
 // Pure conversation-state helpers for the Aara UI (unit tested with `node --test`).
+import { strings } from './i18n.ts';
 
-export type Turn = { role: 'patient' | 'aara'; text: string; speech?: string; questionType: string | null; at: string };
+export type Turn = { role: 'patient' | 'aara'; text: string; speech?: string; questionType: string | null; at: string; language?: string | null };
 export type ConversationStatus = 'active' | 'completed' | 'escalated' | 'cancelled';
 export type Conversation = {
   id: string; symptom: string | null; stage: string; status: ConversationStatus;
@@ -17,14 +18,16 @@ export type View = { conversation: Conversation | null; summary: Summary | null;
 export const emptyView: View = { conversation: null, summary: null, standalone: null };
 
 /** Patient-facing label for a response. Internal intent names such as "unknown" are never shown. */
-export function answerLabel(answer: Pick<Answer, 'intent' | 'conversationId' | 'safetyLevel' | 'safety'>): string {
-  if (answer.safetyLevel === 'urgent' || answer.safety === 'urgent' || answer.intent === 'urgent') return 'Aara · Urgent safety advice';
-  if (answer.conversationId) return 'Aara · Health conversation';
+export function answerLabel(answer: Pick<Answer, 'intent' | 'conversationId' | 'safetyLevel' | 'safety'>, lang = 'en-IN'): string {
+  const l = strings(lang).labels;
+  if (answer.safetyLevel === 'urgent' || answer.safety === 'urgent' || answer.intent === 'urgent') return l.urgent;
+  if (answer.conversationId) return l.health;
   switch (answer.intent) {
-    case 'next_medication': return 'Aara · Medicine schedule';
-    case 'confirm_request': return 'Aara · Dose confirmation';
-    case 'medication_safety': return 'Aara · Medicine safety';
-    default: return 'Aara · Health conversation';
+    case 'next_medication': return l.medicine;
+    case 'medication_list': return l.list;
+    case 'confirm_request': return l.dose;
+    case 'medication_safety': return l.safety;
+    default: return l.health;
   }
 }
 
