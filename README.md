@@ -6,7 +6,7 @@
 
 **A voice-first health companion that speaks Tamil, Hindi and English, remembers a patient's health record, and turns a reviewed prescription into a medicine schedule it can explain.**
 
-[**▶ Live demo**](https://aara-health-companion.vercel.app/) · [**GitHub repository**](https://github.com/craftnship/aara-health-companion) · YouTube walkthrough: *coming soon* · Pitch deck: *coming soon*
+[**▶ Live demo**](https://aara-health-companion.vercel.app/) · [**GitHub repository**](https://github.com/craftnship/aara-health-companion) · 
 
 [![Aara Docker Verification](https://github.com/craftnship/aara-health-companion/actions/workflows/docker-test.yml/badge.svg)](https://github.com/craftnship/aara-health-companion/actions/workflows/docker-test.yml)
 
