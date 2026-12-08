@@ -50,7 +50,7 @@ These are the phrases covered by tests. Anything else goes to the normal convers
 
 How a phrase is handled:
 
-- **Navigation** is allowlisted: Today, Ask Aara, Medication schedule, Prescriptions, Health Profile, Symptom journal and Consultation summary. Each destination maps to an existing screen and an optional section to scroll to. No URL, script or backend command can be produced from speech.
+- **Navigation** is allowlisted: Home, Ask Aara, Medication schedule (on Home), Records (Prescriptions), My Health, Symptom journal, Health timeline, Consultation summary and Care Circle (demo). Since Sprint 4 these are the five screens Home, Ask Aara, My Health, Records and Care Circle; each destination maps to one of them plus an optional section to scroll to. No URL, script or backend command can be produced from speech.
 - **Matching:** code-mixed phrases are matched by local patterns on normalised text. The patient's words are never rewritten.
 - **Preserved values:** medicine names, strengths, times, dates, numbers and negations are kept as spoken.
 - **Ambiguity:** when a reference is ambiguous, Aara asks instead of guessing.
@@ -114,7 +114,7 @@ The automated tests use **mocked** speech APIs. They prove the app's voice logic
 
    If a language has no voice, Aara should show "shown as text only". That counts as a pass for degradation, not for speech quality.
 5. Open Chrome DevTools → Network and filter on `chat`, to count one request per spoken question.
-6. Start from a clean demo: Health Profile → **Demo only · Start a clean demo session**, or use a new incognito window on the hosted demo.
+6. Start from a clean demo: My Health → **Demo only · Start a clean demo session**, or use a new incognito window on the hosted demo.
 7. For each phrase, record what the transcript showed, what Aara answered, and whether the spoken answer was correct and intelligible.
 
 ### A. Turn-taking (English)
@@ -123,8 +123,8 @@ The automated tests use **mocked** speech APIs. They prove the app's voice logic
 - [ ] Press **Start talking**. Chrome asks for the microphone once, and the red **Listening · Microphone on** status appears.
 - [ ] "When should I take Metformin?" → the transcript appears, then the answer is shown and spoken, then listening resumes.
 - [ ] "When was that changed?" → the answer is about Metformin. The Network panel shows exactly one request per question.
-- [ ] "Show my prescription." → the Prescriptions screen opens, and the Chrome tab's microphone indicator turns off.
-- [ ] Back on Today, in Voice mode: "Prepare a summary for my doctor." → a short spoken overview, plus an "Open the full summary" button.
+- [ ] "Show my prescription." → the Records (Prescriptions) screen opens, and the Chrome tab's microphone indicator turns off.
+- [ ] Back on Ask Aara (or Home → 🎙 Talk to Aara), in Voice mode: "Prepare a summary for my doctor." → a short spoken overview, plus an "Open the full summary" button.
 - [ ] "Repeat that." → the same answer is spoken again, with no new network request.
 - [ ] While Aara speaks, Chrome's microphone indicator is **off**.
 

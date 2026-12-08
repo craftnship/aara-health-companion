@@ -225,9 +225,9 @@ It removes its own containers and volume afterwards. The same script runs in **[
 
 ## Current limitations
 
-- Uploaded prescriptions are stored as documents only; they are **not read or extracted automatically**.
+- Round 3 (branch `round-3`): text-based PDF prescriptions are read locally into candidate lines that the patient must review; images and scans still need manual transcription. See [`docs/finale-readiness.md`](docs/finale-readiness.md) for the current capability and limitation inventory.
 - The public hosted demo **disables uploads**.
-- **No Gemini or other LLM capability** is implemented. `GEMINI_API_KEY` in `.env.example` is reserved, and setting it enables nothing.
+- **Gemini stays disabled.** Round 3 contains an optional, off-by-default app-help integration that never receives patient data; it is not enabled in any deployment, and medical answers always use the local rule-based engine.
 - Voice recognition and synthesis **depend on the browser** and on the installed voices.
 - Language and symptom coverage is **limited and deterministic** (dizziness and headache flows; selected warning signs).
 - **No reliable background medication reminders.**
