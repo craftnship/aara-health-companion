@@ -10,8 +10,9 @@ from __future__ import annotations
 import copy
 import re
 import uuid
-from datetime import date
+from datetime import date, datetime, timedelta
 from typing import Callable, Literal, Optional
+from zoneinfo import ZoneInfo
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
@@ -45,7 +46,8 @@ SEED_PROFILE = {
          "phone": None, "email": None},
     ],
     "appointments": [
-        {"id": "appt-diabetes", "date": "2026-12-03", "time": None, "doctor": "Dr. Anitha Krishnan (synthetic)",
+        # Date is filled in by default_profile(): always a week after seeding, so the synthetic demo never goes stale.
+        {"id": "appt-diabetes", "date": None, "time": None, "doctor": "Dr. Anitha Krishnan (synthetic)",
          "purpose": "Diabetes consultation", "purpose_ta": "நீரிழிவு ஆலோசனை", "purpose_hi": "डायबिटीज़ परामर्श",
          "location": "Aara Demo Clinic (synthetic)", "status": "scheduled"},
     ],
@@ -53,8 +55,19 @@ SEED_PROFILE = {
 }
 
 
-def default_profile() -> dict:
-    return copy.deepcopy(SEED_PROFILE)
+SEED_APPOINTMENT_OFFSET_DAYS = 7
+
+
+def seed_today() -> date:
+    return datetime.now(ZoneInfo("Asia/Kolkata")).date()
+
+
+def default_profile(today: Optional[date] = None) -> dict:
+    """The synthetic seed profile. The demo appointment is placed a week after `today` (India time)
+    so the synthetic record keeps an upcoming appointment whenever it is created or reset."""
+    profile = copy.deepcopy(SEED_PROFILE)
+    profile["appointments"][0]["date"] = ((today or seed_today()) + timedelta(days=SEED_APPOINTMENT_OFFSET_DAYS)).isoformat()
+    return profile
 
 
 # --------------------------------------------------------------------------

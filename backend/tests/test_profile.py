@@ -25,6 +25,8 @@ Q = {
     "treatments": {"ta-IN": "எனக்கு முன்பு என்ன சிகிச்சை நடந்தது?", "hi-IN": "मेरा पहले क्या इलाज हुआ है?", "en-IN": "Have I been hospitalised before?"},
 }
 ALL = [(kind, lang) for kind in Q for lang in ("ta-IN", "hi-IN", "en-IN")]
+# The synthetic appointment is seeded one week after the day the profile is created.
+SEED_APPT = hp.seed_today() + __import__("datetime").timedelta(days=hp.SEED_APPOINTMENT_OFFSET_DAYS)
 
 
 @pytest.fixture
@@ -59,7 +61,7 @@ def test_profile_seeded_with_synthetic_data(client):
     assert p["allergies"] == {"status": "unknown", "items": []}
     assert all(d["phone"] is None and d["email"] is None for d in p["doctors"]), "no invented doctor contact details"
     assert all("synthetic" in d["name"].lower() for d in p["doctors"])
-    assert data["nextAppointment"]["date"] == "2026-12-03" and data["nextAppointment"]["time"] is None
+    assert data["nextAppointment"]["date"] == SEED_APPT.isoformat() and data["nextAppointment"]["time"] is None
     assert set(data["sections"]) == {"about", "conditions", "allergies", "treatments", "doctors", "appointments", "notes"}
 
 
@@ -168,9 +170,9 @@ def test_appointment_answers(client):
     ta = ask(client, Q["appointments"]["ta-IN"], "ta-IN")["reply"]
     hi = ask(client, Q["appointments"]["hi-IN"], "hi-IN")["reply"]
     en = ask(client, Q["appointments"]["en-IN"])["reply"]
-    assert "டிசம்பர் 3, 2026 (வியாழக்கிழமை)" in ta and "நேரம் பதிவு செய்யப்படவில்லை" in ta
-    assert "3 दिसंबर 2026, गुरुवार" in hi and "समय दर्ज नहीं है" in hi
-    assert "Thursday, 3 December 2026" in en and "The time has not been recorded." in en
+    assert hp.format_date(SEED_APPT.isoformat(), "ta") in ta and "நேரம் பதிவு செய்யப்படவில்லை" in ta
+    assert hp.format_date(SEED_APPT.isoformat(), "hi") in hi and "समय दर्ज नहीं है" in hi
+    assert hp.format_date(SEED_APPT.isoformat(), "en") in en and "The time has not been recorded." in en
     for text in (ta, hi, en):
         assert "Dr. Anitha Krishnan (synthetic)" in text
 
@@ -262,7 +264,7 @@ def test_profile_question_mid_conversation_keeps_stage(client):
     r = ask(client, Q["appointments"]["hi-IN"], "hi-IN", cid)
     assert r["intent"] == "profile_appointments" and r["conversationStatus"] == "active"
     assert r["conversation"]["stage"] == "ask_red_flags" and r["questionType"] == "red_flags"
-    assert "3 दिसंबर 2026" in r["reply"] and r["reply"].endswith(conv.msg("red_flags_dizziness", "hi", main.PATIENT))
+    assert hp.format_date(SEED_APPT.isoformat(), "hi") in r["reply"] and r["reply"].endswith(conv.msg("red_flags_dizziness", "hi", main.PATIENT))
     assert ask(client, "नहीं", "hi-IN", cid)["questionType"] == "save_summary"
 
 
@@ -373,3 +375,11 @@ def test_seed_contains_no_real_patient_data_or_contact_numbers():
     people = [seed["about"]["emergencyContactName"]] + [d["name"] for d in seed["doctors"]] + [a["doctor"] for a in seed["appointments"]]
     assert all("(synthetic)" in name for name in people), "every named person is marked synthetic"
     assert all("synthetic" in (place or "").lower() for place in [d["clinic"] for d in seed["doctors"]] + [a["location"] for a in seed["appointments"]])
+
+
+def test_seed_appointment_never_goes_stale():
+    """Regression: a fixed seed date (3 Dec 2026) silently left the demo with no upcoming appointment."""
+    for today in (date(2026, 12, 8), date(2027, 6, 1), date(2030, 1, 1)):
+        profile = hp.default_profile(today)
+        assert profile["appointments"][0]["date"] == (today + __import__("datetime").timedelta(days=7)).isoformat()
+        assert hp.next_appointment(profile, today)["id"] == "appt-diabetes"
