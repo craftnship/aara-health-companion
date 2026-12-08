@@ -183,47 +183,80 @@ def consultation_summary(conn, patient_id, patient: dict, profile: dict, concern
             "referenceNotice": mref.catalog()["notice"], "text": summary_text(sections, now)}
 
 
-def summary_text(s: dict, now: datetime) -> str:
-    """Plain-text version for copying or printing (English: clinical facts are kept exactly as recorded)."""
+def selected_summary(conn, patient_id, patient, profile, concerns, now, include) -> dict:
+    """Patient-reviewed preview (S4-12): exactly the chosen sections, with their source labels kept."""
+    full = consultation_summary(conn, patient_id, patient, profile, concerns, now)
+    chosen = [k for k in SUMMARY_SECTIONS if k in include]
+    return {"generatedAt": full["generatedAt"], "included": chosen, "omitted": [k for k in SUMMARY_SECTIONS if k not in chosen],
+            "disclaimer": full["disclaimer"], "text": summary_text(full["sections"], now, include=set(chosen))}
+
+
+SUMMARY_SECTIONS = ("patient", "conditions", "allergies", "activeMedications", "recentMedicationChanges", "sourcePrescriptions",
+                    "patientReportedSymptoms", "chronology", "concerns", "publishedReferences", "awaitingReview")
+SECTION_TITLES = {"patient": "Patient", "conditions": "Conditions", "allergies": "Allergies", "activeMedications": "Active medications",
+                  "recentMedicationChanges": "Recent medication changes", "sourcePrescriptions": "Source prescriptions",
+                  "patientReportedSymptoms": "Patient-reported symptoms", "chronology": "Chronology", "concerns": "Questions and concerns",
+                  "publishedReferences": "Published general medicine information", "awaitingReview": "Unknown or unverified information"}
+
+
+def summary_text(s: dict, now: datetime, include=None) -> str:
+    """Plain-text version for copying or printing (English: clinical facts are kept exactly as recorded).
+    `include` (Sprint 4 patient-reviewed preview) limits the output to the chosen sections; omitted ones are named."""
+    chosen = [k for k in SUMMARY_SECTIONS if include is None or k in include]
     none = "none recorded"
-    L = [f"CONSULTATION SUMMARY — {s['patient']['name']} (SYNTHETIC DEMO PATIENT)", f"Prepared {now.strftime('%d %b %Y %H:%M')} IST by Aara",
-         SUMMARY_DISCLAIMER, "",
-         "1. Patient [recorded]: " + ", ".join(x for x in (s["patient"]["name"], f"age {s['patient']['age']}" if s["patient"]["age"] else None,
-                                                          s["patient"]["sex"]) if x),
-         "2. Conditions [recorded]: " + (", ".join(c["name"] for c in s["conditions"]) or none),
-         "3. Allergies: " + ({"unknown": "NOT RECORDED [awaiting review]", "none_known": "no known allergies [recorded]"}.get(
-             s["allergies"]["status"]) or ", ".join(s["allergies"]["items"]) + " [recorded]"),
-         "4. Active medications:"]
+    blocks: dict[str, list[str]] = {}
+    blocks["patient"] = ["Patient [recorded]: " + ", ".join(x for x in (s["patient"]["name"], f"age {s['patient']['age']}" if s["patient"]["age"] else None,
+                                                                         s["patient"]["sex"]) if x)]
+    blocks["conditions"] = ["Conditions [recorded]: " + (", ".join(c["name"] for c in s["conditions"]) or none)]
+    blocks["allergies"] = ["Allergies: " + ({"unknown": "NOT RECORDED [awaiting review]", "none_known": "no known allergies [recorded]"}.get(
+        s["allergies"]["status"]) or ", ".join(s["allergies"]["items"]) + " [recorded]")]
+    L = ["Active medications:"]
     for m in s["activeMedications"]:
         tag = "patient-confirmed prescription, not clinician-verified" if m["basis"] == "patient_confirmed_prescription" else "recorded"
         extra = ", ".join(x for x in (m["dose"], m["frequency"], m["duration"]) if x)
         L.append(f"   - {m['name']} {m['strength']} at {m['time']}" + (f"; {m['instruction']}" if m["instruction"] else "")
                  + (f" ({extra})" if extra else "") + f" [{tag}]")
-    L.append("5. Recent medication changes [patient-confirmed prescription]:" + ("" if s["recentMedicationChanges"] else f" {none}"))
+    blocks["activeMedications"] = L
+    L = ["Recent medication changes [patient-confirmed prescription]:" + ("" if s["recentMedicationChanges"] else f" {none}")]
     for c in s["recentMedicationChanges"]:
         what = "; ".join(f"{f} {v['before'] or 'not recorded'} -> {v['after'] or 'not recorded'}" for f, v in c["fields"].items())
         L.append(f"   - {c['changedAt'][:10]}: {c['medicine']} {c['change']}" + (f" ({what})" if what else ""))
-    L.append("6. Source prescriptions:" + ("" if s["sourcePrescriptions"] else f" {none}"))
+    blocks["recentMedicationChanges"] = L
+    L = ["Source prescriptions:" + ("" if s["sourcePrescriptions"] else f" {none}")]
     for r in s["sourcePrescriptions"]:
         L.append(f"   - {r['title']}" + (f", dated {r['prescribedDate']}" if r.get("prescribedDate") else "")
                  + (f", {r['clinicianName']}" if r.get("clinicianName") else "") + f", confirmed by patient {(r.get('activatedAt') or '')[:10]}")
-    L.append("7. Patient-reported symptoms [patient-reported]:" + ("" if s["patientReportedSymptoms"] else f" {none}"))
+    blocks["sourcePrescriptions"] = L
+    L = ["Patient-reported symptoms [patient-reported]:" + ("" if s["patientReportedSymptoms"] else f" {none}")]
     for e in s["patientReportedSymptoms"]:
         bits = [f"onset: {e['onsetDate'] or e['onsetText'] or 'not stated'}", f"duration: {e['duration'] or 'not stated'}",
                 f"severity: {e['severity'].replace('_', ' ')}"] + ([e["notes"]] if e["notes"] else [])
         L.append(f"   - {e['symptom']} (recorded {e['createdAt'][:10]}; " + "; ".join(bits) + ")")
-    L.append("8. Chronology (order only; not evidence of cause):" + ("" if s["chronology"] else f" {none}"))
+    blocks["patientReportedSymptoms"] = L
+    L = ["Chronology (order only; not evidence of cause):" + ("" if s["chronology"] else f" {none}")]
     for ev in s["chronology"]:
         L.append(f"   - {ev['date']} [{ev['dateType'].replace('_', ' ')}] {ev['text']}")
-    L.append("9. Questions and concerns [patient-reported]:" + ("" if s["concerns"] else f" {none}"))
+    blocks["chronology"] = L
+    L = ["Questions and concerns [patient-reported]:" + ("" if s["concerns"] else f" {none}")]
     for c in s["concerns"]:
         L.append(f"   - {c['text']} ({c['createdAt'][:10]})")
-    L.append("10. Published general medicine information [published reference; not about this patient]:"
-             + ("" if s["publishedReferences"] else f" {none}"))
+    blocks["concerns"] = L
+    L = ["Published general medicine information [published reference; not about this patient]:" + ("" if s["publishedReferences"] else f" {none}")]
     for r in s["publishedReferences"]:
         L.append(f"   - {r['medicine']}: {r['label']}, {r['section']}" + (f", label revised {r['revised']}" if r["revised"] else "")
                  + f" ({r['applicability']}) — {r['url']}")
-    L.append("11. Unknown or unverified information [awaiting clinician review]:" + ("" if s["awaitingReview"] else f" {none}"))
+    blocks["publishedReferences"] = L
+    L = ["Unknown or unverified information [awaiting clinician review]:" + ("" if s["awaitingReview"] else f" {none}")]
     for a in s["awaitingReview"]:
         L.append(f"   - {a['text']}")
-    return "\n".join(L)
+    blocks["awaitingReview"] = L
+    out = [f"CONSULTATION SUMMARY — {s['patient']['name']} (SYNTHETIC DEMO PATIENT)", f"Prepared {now.strftime('%d %b %Y %H:%M')} IST by Aara",
+           SUMMARY_DISCLAIMER, ""]
+    for n, key in enumerate(chosen, start=1):
+        first, *rest = blocks[key]
+        out.append(f"{n}. {first}")
+        out.extend(rest)
+    omitted = [SECTION_TITLES[k] for k in SUMMARY_SECTIONS if k not in chosen]
+    if omitted:
+        out += ["", "Not included in this copy (the patient chose to leave out): " + ", ".join(omitted) + "."]
+    return "\n".join(out)

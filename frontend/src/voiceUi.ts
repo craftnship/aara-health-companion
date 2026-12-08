@@ -34,8 +34,8 @@ const en: VoiceStrings = {
     backend: 'Aara could not be reached. Your words were kept — try again or type.', other: 'Something went wrong with the microphone. Try again or type.' },
   notices: { 'no-voice': 'No voice for this language is installed, so the answer is shown as text only.',
     'synthesis-failed': 'The answer could not be spoken; it is shown as text.' },
-  destinations: { today: 'Today', ask: 'Ask Aara', schedule: 'Medication schedule', prescriptions: 'Prescriptions', profile: 'Health Profile',
-    symptoms: 'Symptom journal', summary: 'Consultation summary' },
+  destinations: { today: 'Home', ask: 'Ask Aara', schedule: 'Medication schedule', prescriptions: 'Records', profile: 'My Health',
+    symptoms: 'Symptom journal', timeline: 'Health timeline', summary: 'Consultation summary', circle: 'Care Circle (demo)' },
   navigated: d => `Opened ${d}. Voice mode has ended; press Voice mode to talk again.`, retry: 'Try again',
 };
 const hi: VoiceStrings = {
@@ -59,8 +59,8 @@ const hi: VoiceStrings = {
     language: 'यह ब्राउज़र चुनी गई भाषा में आवाज़ नहीं पहचान सकता। सवाल टाइप कीजिए, या दूसरी भाषा चुनिए।',
     backend: 'आरा तक नहीं पहुँच सके। आपकी बात सुरक्षित है — फिर कोशिश कीजिए या टाइप कीजिए।', other: 'माइक्रोफ़ोन में कुछ गड़बड़ हुई। फिर कोशिश कीजिए या टाइप कीजिए।' },
   notices: { 'no-voice': 'इस भाषा की आवाज़ इंस्टॉल नहीं है, इसलिए जवाब सिर्फ़ लिखकर दिखाया गया है।', 'synthesis-failed': 'जवाब बोला नहीं जा सका; लिखकर दिखाया गया है।' },
-  destinations: { today: 'आज', ask: 'आरा से पूछें', schedule: 'दवा की समय-सूची', prescriptions: 'पर्चे', profile: 'स्वास्थ्य प्रोफ़ाइल', symptoms: 'लक्षण डायरी',
-    summary: 'परामर्श सारांश' },
+  destinations: { today: 'होम', ask: 'आरा से पूछें', schedule: 'दवा की समय-सूची', prescriptions: 'रिकॉर्ड', profile: 'मेरा स्वास्थ्य', symptoms: 'लक्षण डायरी',
+    timeline: 'स्वास्थ्य समयरेखा', summary: 'परामर्श सारांश', circle: 'केयर सर्कल (डेमो)' },
   navigated: d => `${d} खोला गया। वॉइस मोड बंद हो गया है; फिर बात करने के लिए वॉइस मोड दबाइए।`, retry: 'फिर कोशिश करें',
 };
 const ta: VoiceStrings = {
@@ -85,8 +85,8 @@ const ta: VoiceStrings = {
     backend: 'ஆராவை அடைய முடியவில்லை. நீங்கள் சொன்னது பாதுகாக்கப்பட்டுள்ளது — மீண்டும் முயலுங்கள் அல்லது தட்டச்சு செய்யுங்கள்.',
     other: 'மைக்ரோஃபோனில் ஏதோ தவறு நடந்தது. மீண்டும் முயலுங்கள் அல்லது தட்டச்சு செய்யுங்கள்.' },
   notices: { 'no-voice': 'இந்த மொழிக்கான குரல் நிறுவப்படவில்லை; பதில் எழுத்தாக மட்டும் காட்டப்படுகிறது.', 'synthesis-failed': 'பதிலைப் பேச முடியவில்லை; எழுத்தாகக் காட்டப்படுகிறது.' },
-  destinations: { today: 'இன்று', ask: 'ஆராவிடம் கேள்', schedule: 'மருந்து அட்டவணை', prescriptions: 'மருந்துச்சீட்டுகள்', profile: 'உடல்நல சுயவிவரம்',
-    symptoms: 'அறிகுறிப் பதிவு', summary: 'ஆலோசனைச் சுருக்கம்' },
+  destinations: { today: 'முகப்பு', ask: 'ஆராவிடம் கேள்', schedule: 'மருந்து அட்டவணை', prescriptions: 'பதிவுகள்', profile: 'என் உடல்நலம்',
+    symptoms: 'அறிகுறிப் பதிவு', timeline: 'உடல்நலக் காலவரிசை', summary: 'ஆலோசனைச் சுருக்கம்', circle: 'பராமரிப்பு வட்டம் (டெமோ)' },
   navigated: d => `${d} திறக்கப்பட்டது. குரல் முறை முடிந்தது; மீண்டும் பேச குரல் முறையை அழுத்துங்கள்.`, retry: 'மீண்டும் முயலு',
 };
 export const VOICE_STRINGS: Record<Lang, VoiceStrings> = { 'en-IN': en, 'hi-IN': hi, 'ta-IN': ta };

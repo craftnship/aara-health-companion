@@ -25,6 +25,10 @@ export async function copyText(text: string, clipboard: ClipboardLike): Promise<
   try { if (!clipboard) return false; await clipboard.writeText(text); return true; } catch { return false; }
 }
 
+export const SUMMARY_SECTIONS = ['patient', 'conditions', 'allergies', 'activeMedications', 'recentMedicationChanges', 'sourcePrescriptions',
+  'patientReportedSymptoms', 'chronology', 'concerns', 'publishedReferences', 'awaitingReview'] as const;
+export type SummarySection = typeof SUMMARY_SECTIONS[number];
+
 export type MemoryStrings = {
   title: string; subtitle: string; rxUpdates: string; rxUpdatesEmpty: string; changed: (names: string) => string; confirmedOn: (d: string) => string;
   symptomsTitle: string; symptomsEmpty: string; addSymptom: string; save: string; cancel: string; saved: string; needSymptom: string;
@@ -34,6 +38,7 @@ export type MemoryStrings = {
   summaryTitle: string; prepareSummary: string; reviewBeforeSharing: string; print: string; copy: string; copied: string; copyFailed: string;
   close: string; error: string; englishNote: string;
   resetAll: string; resetAllTitle: string; resetAllBody: string; resetAllConfirm: string;
+  chooseSections: string; sectionsHint: string; sections: Record<SummarySection, string>; selectAll: string; selectNone: string;
 };
 
 const en: MemoryStrings = {
@@ -53,7 +58,10 @@ const en: MemoryStrings = {
   summaryTitle: 'Consultation summary', prepareSummary: 'Prepare consultation summary',
   reviewBeforeSharing: 'Check this summary before you share it. It is built only from your records; it is not a diagnosis and not clinician-verified.',
   print: 'Print or save as PDF', copy: 'Copy text', copied: 'Copied.', copyFailed: 'Copy is not available here — select the text and copy it.',
-  close: 'Close', error: 'Something went wrong. Please try again.', englishNote: 'Clinical details are shown in English exactly as recorded.', resetAll: 'Demo only · Start a clean demo session', resetAllTitle: 'Reset the whole demo? (Demo only)', resetAllBody: 'The synthetic schedule and profile are restored. All prescriptions, dose confirmations, symptom conversations, recorded symptoms, saved questions and conversation memory are removed.', resetAllConfirm: 'Yes, reset the demo',
+  close: 'Close', error: 'Something went wrong. Please try again.', englishNote: 'Clinical details are shown in English exactly as recorded.', resetAll: 'Demo only · Start a clean demo session', resetAllTitle: 'Reset the whole demo? (Demo only)', resetAllBody: 'The synthetic schedule and profile are restored. All prescriptions, dose confirmations, symptom conversations, recorded symptoms, saved questions and conversation memory are removed.', resetAllConfirm: 'Yes, reset the demo', chooseSections: 'Choose what to include', sectionsHint: 'The text below is exactly what will be copied or printed. Left-out sections are named at the end. Nothing is sent anywhere.',
+  sections: { patient: 'Patient', conditions: 'Conditions', allergies: 'Allergies', activeMedications: 'Active medications', recentMedicationChanges: 'Recent medication changes',
+    sourcePrescriptions: 'Source prescriptions', patientReportedSymptoms: 'Symptoms you reported', chronology: 'Timeline', concerns: 'Your questions',
+    publishedReferences: 'Published medicine information', awaitingReview: 'Unknown or unverified information' }, selectAll: 'Select all', selectNone: 'Clear all',
 };
 const hi: MemoryStrings = {
   title: 'स्वास्थ्य स्मृति', subtitle: 'आपके दर्ज पर्चा-बदलाव, लक्षण और डॉक्टर को दिखाने के लिए एक समयरेखा।',
@@ -72,7 +80,10 @@ const hi: MemoryStrings = {
   summaryTitle: 'परामर्श सारांश', prepareSummary: 'परामर्श सारांश बनाइए',
   reviewBeforeSharing: 'साझा करने से पहले यह सारांश जाँच लीजिए। यह सिर्फ़ आपके रिकॉर्ड से बना है; यह निदान नहीं है और डॉक्टर द्वारा सत्यापित नहीं है।',
   print: 'प्रिंट करें या PDF सेव करें', copy: 'टेक्स्ट कॉपी करें', copied: 'कॉपी हो गया।', copyFailed: 'यहाँ कॉपी उपलब्ध नहीं है — टेक्स्ट चुनकर कॉपी कीजिए।',
-  close: 'बंद करें', error: 'कुछ गड़बड़ हुई। कृपया फिर कोशिश करें।', englishNote: 'चिकित्सा विवरण ठीक वैसे ही अंग्रेज़ी में दिखाए गए हैं जैसे दर्ज हैं।', resetAll: 'सिर्फ़ डेमो · नया साफ़ डेमो सत्र शुरू करें', resetAllTitle: 'पूरा डेमो रीसेट करें? (सिर्फ़ डेमो)', resetAllBody: 'नमूना दवा-सूची और प्रोफ़ाइल वापस आ जाएँगी। सभी पर्चे, दवाई की पुष्टियाँ, लक्षण बातचीत, दर्ज लक्षण, सेव किए सवाल और बातचीत की याद हट जाएगी।', resetAllConfirm: 'हाँ, डेमो रीसेट करें',
+  close: 'बंद करें', error: 'कुछ गड़बड़ हुई। कृपया फिर कोशिश करें।', englishNote: 'चिकित्सा विवरण ठीक वैसे ही अंग्रेज़ी में दिखाए गए हैं जैसे दर्ज हैं।', resetAll: 'सिर्फ़ डेमो · नया साफ़ डेमो सत्र शुरू करें', resetAllTitle: 'पूरा डेमो रीसेट करें? (सिर्फ़ डेमो)', resetAllBody: 'नमूना दवा-सूची और प्रोफ़ाइल वापस आ जाएँगी। सभी पर्चे, दवाई की पुष्टियाँ, लक्षण बातचीत, दर्ज लक्षण, सेव किए सवाल और बातचीत की याद हट जाएगी।', resetAllConfirm: 'हाँ, डेमो रीसेट करें', chooseSections: 'चुनिए क्या शामिल करना है', sectionsHint: 'नीचे का टेक्स्ट ठीक वही है जो कॉपी या प्रिंट होगा। छोड़े गए हिस्सों के नाम आख़िर में लिखे होते हैं। कुछ भी कहीं भेजा नहीं जाता।',
+  sections: { patient: 'मरीज़', conditions: 'बीमारियाँ', allergies: 'एलर्जी', activeMedications: 'चालू दवाइयाँ', recentMedicationChanges: 'हाल के दवा-बदलाव',
+    sourcePrescriptions: 'स्रोत पर्चे', patientReportedSymptoms: 'आपके बताए लक्षण', chronology: 'समयरेखा', concerns: 'आपके सवाल',
+    publishedReferences: 'प्रकाशित दवा जानकारी', awaitingReview: 'अज्ञात या असत्यापित जानकारी' }, selectAll: 'सब चुनें', selectNone: 'सब हटाएँ',
 };
 const ta: MemoryStrings = {
   title: 'உடல்நல நினைவகம்', subtitle: 'உங்கள் பதிவான மருந்துச்சீட்டு மாற்றங்கள், அறிகுறிகள் மற்றும் மருத்துவரிடம் காட்ட ஒரு காலவரிசை.',
@@ -91,7 +102,10 @@ const ta: MemoryStrings = {
   summaryTitle: 'ஆலோசனைச் சுருக்கம்', prepareSummary: 'ஆலோசனைச் சுருக்கத்தைத் தயார் செய்',
   reviewBeforeSharing: 'பகிர்வதற்கு முன் இந்தச் சுருக்கத்தைச் சரிபாருங்கள். இது உங்கள் பதிவுகளிலிருந்து மட்டுமே உருவாக்கப்பட்டது; இது நோயறிதல் அல்ல, மருத்துவர் சரிபார்த்ததும் அல்ல.',
   print: 'அச்சிடு அல்லது PDF ஆகச் சேமி', copy: 'உரையை நகலெடு', copied: 'நகலெடுக்கப்பட்டது.', copyFailed: 'இங்கே நகலெடுக்க முடியாது — உரையைத் தேர்ந்தெடுத்து நகலெடுங்கள்.',
-  close: 'மூடு', error: 'ஏதோ தவறு நடந்தது. மீண்டும் முயற்சிக்கவும்.', englishNote: 'மருத்துவ விவரங்கள் பதிவானபடியே ஆங்கிலத்தில் காட்டப்படுகின்றன.', resetAll: 'டெமோ மட்டும் · புதிய சுத்தமான டெமோ அமர்வைத் தொடங்கு', resetAllTitle: 'முழு டெமோவையும் மீட்டமைக்கவா? (டெமோ மட்டும்)', resetAllBody: 'மாதிரி அட்டவணையும் சுயவிவரமும் மீட்டெடுக்கப்படும். அனைத்து மருந்துச்சீட்டுகள், மருந்து உறுதிப்படுத்தல்கள், அறிகுறி உரையாடல்கள், பதிவான அறிகுறிகள், சேமித்த கேள்விகள், உரையாடல் நினைவகம் நீக்கப்படும்.', resetAllConfirm: 'ஆம், டெமோவை மீட்டமை',
+  close: 'மூடு', error: 'ஏதோ தவறு நடந்தது. மீண்டும் முயற்சிக்கவும்.', englishNote: 'மருத்துவ விவரங்கள் பதிவானபடியே ஆங்கிலத்தில் காட்டப்படுகின்றன.', resetAll: 'டெமோ மட்டும் · புதிய சுத்தமான டெமோ அமர்வைத் தொடங்கு', resetAllTitle: 'முழு டெமோவையும் மீட்டமைக்கவா? (டெமோ மட்டும்)', resetAllBody: 'மாதிரி அட்டவணையும் சுயவிவரமும் மீட்டெடுக்கப்படும். அனைத்து மருந்துச்சீட்டுகள், மருந்து உறுதிப்படுத்தல்கள், அறிகுறி உரையாடல்கள், பதிவான அறிகுறிகள், சேமித்த கேள்விகள், உரையாடல் நினைவகம் நீக்கப்படும்.', resetAllConfirm: 'ஆம், டெமோவை மீட்டமை', chooseSections: 'எதைச் சேர்க்க வேண்டும் என்று தேர்ந்தெடுங்கள்', sectionsHint: 'கீழே உள்ள உரையே நகலெடுக்கப்படும் அல்லது அச்சிடப்படும். விடுபட்ட பகுதிகளின் பெயர்கள் இறுதியில் குறிப்பிடப்படும். எதுவும் எங்கும் அனுப்பப்படாது.',
+  sections: { patient: 'நோயாளி', conditions: 'உடல்நல பிரச்சனைகள்', allergies: 'ஒவ்வாமைகள்', activeMedications: 'தற்போதைய மருந்துகள்', recentMedicationChanges: 'சமீபத்திய மருந்து மாற்றங்கள்',
+    sourcePrescriptions: 'மூல மருந்துச்சீட்டுகள்', patientReportedSymptoms: 'நீங்கள் தெரிவித்த அறிகுறிகள்', chronology: 'காலவரிசை', concerns: 'உங்கள் கேள்விகள்',
+    publishedReferences: 'வெளியிடப்பட்ட மருந்துத் தகவல்', awaitingReview: 'தெரியாத அல்லது சரிபார்க்கப்படாத தகவல்' }, selectAll: 'அனைத்தையும் தேர்ந்தெடு', selectNone: 'அனைத்தையும் நீக்கு',
 };
 export const MEMORY_STRINGS: Record<Lang, MemoryStrings> = { 'en-IN': en, 'hi-IN': hi, 'ta-IN': ta };
 export function memoryStrings(lang: Lang): MemoryStrings { return MEMORY_STRINGS[lang] ?? en; }

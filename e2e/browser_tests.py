@@ -65,9 +65,17 @@ class Chat:
         return self.replies().nth(n)          # pinned by index: later replies never shift this locator
 
 
+def to_ask(page):
+    """Sprint 4: Ask Aara is its own screen (Home is the start screen). The Ask button is the emphasised nav item."""
+    page.locator(".appNav button.navAsk").click()
+    expect(page.locator("#ask-aara")).to_be_visible(timeout=TIMEOUT)
+
+
 def english(page):
-    # Wait until the patient's saved language preference has loaded (it is applied once), then switch to English.
-    expect(page.locator(".med.card").first).to_be_visible(timeout=TIMEOUT)
+    # Wait until Home has loaded and the saved language preference was applied (once), then switch to English on Ask Aara.
+    expect(page.locator(".routine .med").first).to_be_visible(timeout=TIMEOUT)
+    page.wait_for_load_state("networkidle")
+    to_ask(page)
     radio = page.get_by_role("radio", name="English")
     radio.click()
     expect(radio).to_have_attribute("aria-checked", "true")
@@ -133,6 +141,8 @@ def sprint1(run: Run, browser, base: str):
 
     def restore():
         page.reload()
+        page.wait_for_load_state("networkidle")
+        to_ask(page)
         expect(chat.panel.locator(".bubble")).to_have_count(before, timeout=TIMEOUT)
         expect(chat.panel.locator(".bubble.patient").first).to_contain_text("When should I take Metformin?")
         expect(chat.send("When should I take it?")).not_to_contain_text("Which medicine do you mean")
@@ -143,6 +153,8 @@ def sprint1(run: Run, browser, base: str):
         expect(page.locator(".chatEmpty")).to_be_visible(timeout=TIMEOUT)
         expect(chat.send("When was that changed?")).to_contain_text("Which medicine do you mean")
         page.reload()
+        page.wait_for_load_state("networkidle")
+        to_ask(page)
         expect(chat.panel.locator(".bubble")).to_have_count(2, timeout=TIMEOUT)
     run.check(suite, "New conversation clears the transcript and server memory (references forgotten)", reset)
 
@@ -187,7 +199,7 @@ def journey(run: Run, browser, base: str):
     run.check(suite, "01 clean synthetic session", start)
 
     def open_rx():
-        nav("Prescriptions")
+        nav("Records")
         expect(page.get_by_role("button", name="Try sample prescription")).to_be_visible()
     run.check(suite, "02 open the prescription workflow", open_rx)
 
@@ -242,8 +254,8 @@ def journey(run: Run, browser, base: str):
     run.check(suite, "07 confirm recorded instructions with both acknowledgements", confirm)
 
     def schedule():
-        nav("Today")
-        card = page.locator(".med.card").filter(has_text="Metformin 500 mg")
+        nav("Home")
+        card = page.locator(".routine .med").filter(has_text="Metformin 500 mg")
         expect(card).to_contain_text("8:30", timeout=TIMEOUT)
         expect(card).to_contain_text("Patient-confirmed")
         shot("08-schedule")
@@ -252,6 +264,7 @@ def journey(run: Run, browser, base: str):
     chat = Chat(page)
 
     def ask_updated():
+        nav("Ask Aara")
         expect(chat.send("When should I take Metformin?")).to_contain_text("20:30")
     run.check(suite, "09 Ask Aara about the updated medicine", ask_updated)
 
@@ -271,7 +284,7 @@ def journey(run: Run, browser, base: str):
     run.check(suite, "11 source-linked general side-effect information", side_effects)
 
     def symptom():
-        nav("Health Profile")
+        nav("My Health")
         page.get_by_role("button", name="Record a symptom").click()
         page.get_by_label("Symptom", exact=True).fill("Headache")
         page.get_by_label("When it started (date)").fill("2026-12-01")
@@ -295,13 +308,14 @@ def journey(run: Run, browser, base: str):
     def persisted():
         page.reload()
         english(page)
-        nav("Health Profile")
+        nav("My Health")
         expect(page.locator(".healthMemory")).to_contain_text("Headache", timeout=TIMEOUT)
         expect(page.locator(".healthMemory")).to_contain_text("Synthetic sample prescription (PDF)")
-        nav("Today")
-        expect(page.locator(".med.card").filter(has_text="Metformin 500 mg")).to_contain_text("8:30")
+        nav("Home")
+        expect(page.locator(".routine .med").filter(has_text="Metformin 500 mg")).to_contain_text("8:30")
+        nav("Ask Aara")
         expect(page.locator(".askChat .bubble.patient").first).to_contain_text("When should I take Metformin?")
-        nav("Prescriptions")
+        nav("Records")
         expect(page.locator(".rxRow").first).to_contain_text("Confirmed by you")
         shot("14-after-reload")
     run.check(suite, "14 reload: records, schedule and conversation persist", persisted)
@@ -474,7 +488,7 @@ def voice(run: Run, browser, base: str):
         expect(page.get_by_role("heading", name="My Prescriptions")).to_be_visible()
         assert len(chat_bodies) == before, "navigation is handled locally from the allowlist"
         assert js("!window.__speech.active()"), "leaving Voice Mode turns the microphone off"
-        page.get_by_role("navigation", name="Aara").get_by_role("button", name="Today").click()
+        to_ask(page)
     run.check(suite, "09 voice navigation uses the allowlist and ends the microphone", navigation)
 
     def tamil():
@@ -507,11 +521,295 @@ def voice(run: Run, browser, base: str):
     ctx.close()
 
 
+
+def sprint4(run: Run, browser, base: str):
+    """Sprint 4 checks. Each one starts from a known state: a new browser context (fresh hosted session, default display
+    preferences, 1280px viewport, no open dialogs, no voice session) and, in local mode, a confirmed demo reset."""
+    suite = "sprint4"
+    console_errors = []
+
+    def fresh(viewport=(1280, 900)):
+        ctx = browser.new_context(locale="en-IN", viewport={"width": viewport[0], "height": viewport[1]})
+        ctx.set_default_timeout(TIMEOUT)
+        ctx.add_init_script(SPEECH_MOCK)
+        try:
+            ctx.grant_permissions(["clipboard-read", "clipboard-write"], origin=base)
+        except Exception:  # noqa: BLE001 - clipboard checks are skipped where not grantable
+            pass
+        page = ctx.new_page()
+        page.on("console", lambda m: console_errors.append(m.text) if m.type == "error" else None)
+        page.request.post(base + "/api/demo/reset-all", data={"confirm": True})     # local mode shares one database
+        page.goto(base + "/")
+        english(page)
+        nav(page, "Home")
+        expect(page.locator(".talkPrimary")).to_be_visible()
+        run.page = page
+        return ctx, page
+
+    def nav(page, label):
+        page.get_by_role("navigation", name="Aara").get_by_role("button", name=label).click()
+
+    def isolated(name, fn, viewport=(1280, 900)):
+        def wrapped():
+            ctx, page = fresh(viewport)
+            try:
+                fn(page)
+            finally:
+                run.page = page
+                try:
+                    page.screenshot(path=str(run.evidence / f"s4-last-{len([r for r in run.results if r['suite'] == suite]):02d}.png"))
+                except Exception:  # noqa: BLE001
+                    pass
+                ctx.close()
+        run.check(suite, name, wrapped)
+
+    api = lambda page, path: page.request.get(base + path).json()
+    overflow = lambda page: page.evaluate("document.documentElement.scrollWidth - document.documentElement.clientWidth")
+
+    def activate_sample(page):
+        d = page.request.post(base + "/api/prescriptions/sample").json()["prescription"]
+        for i in d["items"]:
+            d = page.request.put(f"{base}/api/prescriptions/{d['id']}/items/{i['id']}",
+                                 data={"decision": "rejected" if i["name"] == "Pantoprazole" else "accepted"}).json()
+        r = page.request.post(f"{base}/api/prescriptions/{d['id']}/activate",
+                              data={"confirm": True, "planToken": d["plan"]["planToken"], "acknowledgeClinicianConfirmation": True})
+        assert r.ok, r.text()
+
+    def start(page):
+        expect(page.locator(".routine .med")).to_have_count(3)
+        expect(page.locator(".snapshot")).to_be_visible()
+    isolated("01 Home is the start screen and loads from records", start)
+
+    def counts(page):
+        h = api(page, "/api/home")
+        stats = page.locator(".statRow li strong").all_inner_texts()
+        assert stats == [str(h["counts"]["medicines"]), str(h["counts"]["scheduledDoses"]), f"✓ {h['counts']['confirmedDoses']}",
+                         f"○ {h['counts']['notYetConfirmed']}"], stats
+        assert len(page.locator(".routine .med .time").all_inner_texts()) == len(h["doses"])
+        statuses = page.locator(".routine .doseStatus").all_inner_texts()
+        assert statuses and all(re.match(r"^\S*\s*(?:Not yet confirmed|Confirmed|Information incomplete)", x) for x in statuses), statuses
+        # The explanatory note says unconfirmed doses are NOT counted as missed; every other text must not use the word.
+        text = page.evaluate("""() => { const m = document.querySelector('main').cloneNode(true);
+            m.querySelectorAll('.snapshot .small').forEach(n => n.remove()); return m.innerText; }""")
+        assert not re.search(r"\bmissed\b|\buntaken\b|\bskipped\b|adherence|health score", text, re.I), "no misleading missed-dose wording"
+        expect(page.locator(".snapshot .small")).to_contain_text("not counted as missed")
+        expect(page.locator(".appointment")).to_contain_text(h["appointment"]["doctor"])
+        expect(page.locator(".reminders")).to_contain_text("no push notifications")
+    isolated("02 dashboard values come from stored records; no dose is called missed", counts)
+
+    def talk(page):
+        page.get_by_role("button", name="🎙 Talk to Aara").click()
+        expect(page.locator(".voiceMode")).to_be_visible()
+        expect(page.get_by_test_id("voice-status")).to_contain_text("Ready")
+        assert page.evaluate("window.__speech.starts") == 0, "Talk to Aara never starts the microphone by itself"
+        page.get_by_role("button", name="Start talking").click()
+        page.wait_for_function("() => !!window.__speech.active()")
+        nav(page, "Home")
+        page.wait_for_timeout(200)
+        assert page.evaluate("!window.__speech.active()"), "leaving Ask Aara turns the microphone off"
+        page.get_by_role("button", name="⌨ Type a question instead").click()
+        expect(page.get_by_role("textbox", name=re.compile("type your question", re.I)).first).to_be_focused()
+    isolated("03 Talk to Aara opens Voice Mode without starting the microphone; typing is one tap away", talk)
+
+    def reminders(page):
+        first = page.locator(".reminder.r-dose").first
+        name = first.locator(".rText").inner_text().split(" ")[0]
+        n = page.locator(".reminder").count()
+        first.get_by_role("button", name=re.compile("^Dismiss")).click()
+        expect(page.locator(".reminder")).to_have_count(n - 1)
+        expect(page.locator(".routine .med").filter(has_text=name)).to_contain_text("Not yet confirmed")
+        assert all(m["confirmed_at"] is None for m in api(page, "/api/medications")["medications"]), "dismissing never confirms a dose"
+        ids = [r["id"] for r in api(page, "/api/home")["reminders"]]
+        assert len(ids) == len(set(ids)) and f"dose:{name.lower()}" not in ids
+    isolated("04 dismissing a reminder hides it without confirming the dose; no duplicates", reminders)
+
+    def dose_dialog(page):
+        confirmed = lambda: [m for m in api(page, "/api/medications")["medications"] if m["confirmed_at"]]
+        row = page.locator(".routine .med").first
+        trigger = row.get_by_role("button", name=re.compile("^I took this"))
+        trigger.click()
+        dialog = page.get_by_role("dialog", name="Confirm medicine taken?")
+        expect(dialog).to_be_visible()
+        assert page.evaluate("document.querySelector('[role=dialog]').contains(document.activeElement)"), "focus moves into the dialog"
+        assert confirmed() == [], "opening the dialog records nothing"
+        dialog.get_by_role("button", name="Cancel").click()
+        expect(page.get_by_role("dialog")).to_have_count(0)
+        expect(trigger).to_be_focused()                                   # focus restored to the control that opened it
+        assert confirmed() == [], "cancel changes nothing"
+        trigger.click()
+        page.keyboard.press("Escape")
+        expect(page.get_by_role("dialog")).to_have_count(0)
+        assert confirmed() == []
+        trigger.click()
+        page.get_by_role("dialog", name="Confirm medicine taken?").get_by_role("button", name=re.compile("^Yes")).click()
+        expect(page.get_by_role("dialog")).to_have_count(0)
+        expect(row).to_contain_text("Confirmed", timeout=TIMEOUT)
+        assert len(confirmed()) == 1, "exactly one dose confirmation recorded"
+        expect(page.locator(".progress")).to_contain_text("1 of 3 doses confirmed")
+    isolated("05 dose confirmation: accessible dialog, cancel/Escape change nothing, Yes records exactly one", dose_dialog)
+
+    def after_rx(page):
+        expect(page.locator(".routine .med").filter(has_text="Metformin 500 mg")).to_contain_text("1:00")   # before
+        activate_sample(page)
+        nav(page, "Records"); nav(page, "Home")                                                               # no stale data
+        expect(page.locator(".routine .med").filter(has_text="Metformin 500 mg")).to_contain_text("8:30")
+        h = api(page, "/api/home")
+        assert h["counts"] == {"medicines": 3, "scheduledDoses": 3, "confirmedDoses": 0, "notYetConfirmed": 3, "incomplete": 0}, h["counts"]
+        assert page.locator(".statRow li strong").all_inner_texts() == ["3", "3", "✓ 0", "○ 3"]
+        expect(page.locator(".activity")).to_contain_text("Prescription confirmed by you")
+        expect(page.locator(".routine .med").filter(has_text="Metformin 500 mg")).to_contain_text("Patient-confirmed")
+    isolated("06 Home shows the confirmed prescription's schedule with accurate counts (no stale data)", after_rx)
+
+    def settings(page):
+        page.get_by_role("button", name="⚙ Display settings").click()
+        expect(page.get_by_role("dialog", name="Display settings")).to_be_visible()
+        dialog = page.get_by_role("dialog")            # its own title is localised as soon as the language changes
+        dialog.get_by_role("radio", name="Large").check()
+        dialog.get_by_role("radio", name="हिन्दी").check()
+        expect(page.get_by_role("dialog", name="डिस्प्ले सेटिंग")).to_be_visible()
+        slider = dialog.get_by_role("slider")
+        before = float(slider.input_value())
+        slider.focus(); page.keyboard.press("ArrowRight"); page.keyboard.press("ArrowRight")
+        after = float(slider.input_value())
+        assert after > before, (before, after)
+        page.get_by_role("dialog").get_by_role("button", name="हो गया").click()
+        expect(page.get_by_role("dialog")).to_have_count(0)
+        page.reload(); page.wait_for_load_state("networkidle")
+        assert page.evaluate("document.documentElement.classList.contains('text-large')"), "text size persists"
+        expect(page.locator(".talkPrimary")).to_contain_text("आरा से बात करें")
+        assert abs(float(page.evaluate("localStorage.getItem('aara.speechRate')")) - after) < 1e-6, "speech rate persists"
+        stored = {k: page.evaluate(f"localStorage.getItem('{k}')") for k in page.evaluate("Object.keys(localStorage)")}
+        assert set(json.loads(stored["aara.display"])) == {"textSize", "reduceMotion"}, stored
+        assert not re.search(r"Metformin|Amlodipine|Atorvastatin|Meenakshi|Headache|appointment", json.dumps(stored), re.I), stored
+        # Reset display preferences at the end of the test.
+        page.get_by_role("button", name=re.compile("डिस्प्ले सेटिंग")).click()
+        d2 = page.get_by_role("dialog")
+        d2.get_by_role("radio", name="सामान्य").check(); d2.get_by_role("radio", name="English").check()
+        d2.get_by_role("button", name="Done").click()
+        page.evaluate("localStorage.removeItem('aara.speechRate')")
+        assert not page.evaluate("document.documentElement.classList.contains('text-large')")
+        expect(page.locator(".talkPrimary")).to_contain_text("Talk to Aara")
+    isolated("07 language, text size and speech rate persist; no health data in preference storage; reset afterwards", settings)
+
+    def keyboard(page):
+        page.reload(); page.wait_for_load_state("networkidle")         # focus starts at the top of the document
+        page.keyboard.press("Tab")
+        expect(page.locator(".skipLink")).to_be_focused()
+        page.keyboard.press("Tab"); page.keyboard.press("Tab")
+        assert page.evaluate("getComputedStyle(document.activeElement).outlineStyle") != "none", "visible keyboard focus"
+        unnamed = page.evaluate("""() => [...document.querySelectorAll('button, a[href], input, select')].filter(e => {
+            const label = e.getAttribute('aria-label') || e.innerText || (e.labels && [...e.labels].map(l => l.innerText).join(' ')) || e.getAttribute('title');
+            return !label || !label.trim(); }).map(e => e.outerHTML.slice(0, 80))""")
+        assert unnamed == [], unnamed
+        small = page.evaluate("""() => [...document.querySelectorAll('.appNav button, .talkPrimary, .talkSecondary button, .routine button, .reminder button')]
+            .filter(e => { const r = e.getBoundingClientRect(); return r.width > 0 && (r.height < 44 || r.width < 44); }).map(e => e.innerText)""")
+        assert small == [], small
+    isolated("08 keyboard skip link, visible focus, named controls, 44px primary targets", keyboard)
+
+    def responsive(page):
+        screens = ("Home", "Ask Aara", "My Health", "Records", "Care Circle")
+        for large in (False, True):
+            page.evaluate(f"document.documentElement.classList.toggle('text-large', {str(large).lower()})")
+            for w, h in ((320, 640), (375, 667), (390, 844), (768, 1024), (1440, 900)):
+                page.set_viewport_size({"width": w, "height": h})
+                for label in screens:
+                    nav(page, label)
+                    page.wait_for_timeout(100)
+                    assert overflow(page) <= 0, f"{label} overflows at {w}px ({'large' if large else 'standard'})"
+                    if w <= 390:
+                        page.evaluate("window.scrollTo(0, document.documentElement.scrollHeight)")
+                        page.wait_for_timeout(100)
+                        bar = page.locator(".appNav").bounding_box()
+                        foot = page.locator("footer").bounding_box()
+                        assert abs(bar["y"] + bar["height"] - h) <= 1, "mobile navigation is fixed to the bottom"
+                        assert foot["y"] + foot["height"] <= bar["y"] + 1, f"footer hidden beneath navigation on {label} at {w}px"
+            # Voice Mode and the dose dialog stay usable on a small phone.
+            page.set_viewport_size({"width": 320, "height": 640})
+            nav(page, "Home")
+            page.get_by_role("button", name="🎙 Talk to Aara").click()
+            start = page.get_by_role("button", name="Start talking")
+            box = start.bounding_box()
+            assert box and box["x"] >= 0 and box["x"] + box["width"] <= 320 and box["height"] >= 44
+            nav(page, "Home")
+            page.locator(".routine .med").first.get_by_role("button", name=re.compile("^I took this")).click()
+            dialog = page.get_by_role("dialog", name="Confirm medicine taken?")
+            for b in (dialog.get_by_role("button", name=re.compile("^Yes")), dialog.get_by_role("button", name="Cancel")):
+                b.scroll_into_view_if_needed()
+                bb = b.bounding_box()
+                assert bb and bb["x"] >= 0 and bb["x"] + bb["width"] <= 320, "dialog buttons fit a 320px screen"
+            dialog.get_by_role("button", name="Cancel").click()
+        page.evaluate("document.documentElement.classList.remove('text-large')")
+        page.set_viewport_size({"width": 1280, "height": 900})
+    isolated("09 all screens fit 320–1440px in both text sizes; mobile nav never hides content; Voice Mode and dialogs usable", responsive)
+
+    def care_circle(page):
+        activate_sample(page)
+        nav(page, "Care Circle")
+        circle = page.locator(".careCircle")
+        pre = page.get_by_test_id("circle-preview")
+        expect(circle.get_by_role("heading", name=re.compile("Arjun R\\. \\(synthetic\\)"))).to_contain_text("Synthetic demo")
+        expect(pre).to_contain_text("Nothing selected")
+        assert circle.locator("input:checked").count() == 0, "nothing selected by default"
+        circle.get_by_label("Recorded medication schedule", exact=True).check()
+        expect(pre).to_contain_text("Metformin 500 mg at 20:30")
+        expect(pre).not_to_contain_text("Upcoming appointment")
+        circle.get_by_label("Upcoming appointment", exact=True).check()
+        expect(pre).to_contain_text("Upcoming appointment")
+        circle.get_by_label("Recorded medication schedule", exact=True).uncheck()
+        expect(pre).not_to_contain_text("Metformin")
+        assert circle.locator("a[href]").count() == 0, "no share links"
+        texts = " ".join(circle.locator("button").all_inner_texts())
+        assert not re.search(r"\b(?:share|send|invite|notify|email|sms)\b", texts.replace("Reset to nothing shared", ""), re.I), texts
+        circle.get_by_role("button", name="Reset to nothing shared").click()
+        expect(pre).to_contain_text("Nothing selected")
+        assert circle.locator("input:checked").count() == 0
+    isolated("10 Care Circle: synthetic, nothing selected by default, only selected data, resettable, no sharing", care_circle)
+
+    def summary_preview(page):
+        activate_sample(page)
+        page.request.post(base + "/api/symptoms", data={"symptom": "Headache"})
+        nav(page, "My Health")
+        page.get_by_role("button", name="Prepare consultation summary").click()
+        pre = page.locator(".consultSummary pre")
+        sections = page.locator("fieldset.summarySections")
+        expect(pre).to_contain_text("Headache")
+        sections.get_by_label("Symptoms you reported", exact=True).uncheck()
+        sections.get_by_label("Timeline", exact=True).uncheck()
+        expect(pre).not_to_contain_text("Headache")
+        expect(pre).to_contain_text("Not included in this copy (the patient chose to leave out): Patient-reported symptoms, Chronology.")
+        expect(pre).to_contain_text("[patient-confirmed prescription, not clinician-verified]")
+        expect(pre).to_contain_text("Unknown or unverified information [awaiting clinician review]")
+        page.locator(".consultSummary").get_by_role("button", name="Copy text").click()
+        expect(page.locator(".consultSummary").get_by_role("status")).to_have_text("Copied.")
+        copied = page.evaluate("navigator.clipboard.readText()")
+        assert copied == pre.inner_text() and "Headache" not in copied, "the exported text excludes deselected sections"
+        sections.get_by_role("button", name="Select all").click()
+        expect(pre).to_contain_text("Headache")
+        expect(pre).not_to_contain_text("Not included in this copy")
+    isolated("11 summary preview: export contains exactly the chosen sections, names what was left out, keeps labels", summary_preview)
+
+    def reset(page):
+        activate_sample(page)
+        page.request.post(base + "/api/confirm", data={"medicine_id": "amlodipine", "explicitly_confirmed": True})
+        nav(page, "My Health")
+        page.get_by_role("button", name="Demo only · Start a clean demo session").click()
+        page.get_by_role("button", name="Yes, reset the demo").click()
+        page.wait_for_load_state("networkidle")
+        english(page)
+        nav(page, "Home")
+        h = api(page, "/api/home")
+        assert h["counts"]["confirmedDoses"] == 0 and h["activity"] == [] and h["pendingReviews"] == []
+        expect(page.locator(".routine .med").filter(has_text="Metformin 500 mg")).to_contain_text("1:00")
+        expect(page.locator(".activity")).to_contain_text("Nothing recorded yet")
+    isolated("12 demo reset restores the clean dashboard", reset)
+    run.check(suite, "no browser console errors", lambda: _no_errors(console_errors))
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--base-url", default="http://localhost:3100")
     ap.add_argument("--evidence", default=str(Path(__file__).resolve().parent / "evidence"))
-    ap.add_argument("--suite", choices=("all", "sprint1", "journey", "voice"), default="all")
+    ap.add_argument("--suite", choices=("all", "sprint1", "journey", "voice", "sprint4"), default="all")
     args = ap.parse_args()
     evidence = Path(args.evidence)
     evidence.mkdir(parents=True, exist_ok=True)
@@ -524,6 +822,8 @@ def main():
             journey(run, browser, args.base_url)
         if args.suite in ("all", "voice"):
             voice(run, browser, args.base_url)
+        if args.suite in ("all", "sprint4"):
+            sprint4(run, browser, args.base_url)
         browser.close()
     for r in run.results:
         print(f"{r['status']}  [{r['suite']}] {r['check']}" + (f"\n      {r['error']}" if r.get("error") else ""))

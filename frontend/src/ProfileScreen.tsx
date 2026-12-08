@@ -157,7 +157,7 @@ export function ProfileScreen({ language, conversationActive, onBackToConversati
         <dt>{p.fields.email}</dt><dd><Value p={p} v={d.email} /></dd>
       </dl></>)}
 
-    <section className="card profileCard">
+    <section className="card profileCard" id="profile-appointments" tabIndex={-1}>
       {header('appointments')}
       {editing === 'appointments' ? <>{<RowsEditor fields={LIST_FIELDS.appointments} rows={rows} setRows={setRows} p={p} />}{editButtons}</>
         : appointments.length ? <ul className="profileList">{appointments.map(a => <li key={String(a.id)} className={a.status !== 'scheduled' ? 'muted' : ''}>

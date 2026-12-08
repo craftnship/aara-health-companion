@@ -3,7 +3,7 @@ import type { Lang } from './i18n';
 import { formatIsoDate } from './profileUi';
 import type { Prescription } from './rxUi';
 import {
-  SEVERITIES, copyText, emptySymptomForm, memoryStrings, symptomPayload, type SymptomEntry, type SymptomForm, type Timeline,
+  SEVERITIES, SUMMARY_SECTIONS, copyText, emptySymptomForm, memoryStrings, symptomPayload, type SummarySection, type SymptomEntry, type SymptomForm, type Timeline,
 } from './memoryUi';
 
 type Summary = { text: string; disclaimer: string; generatedAt: string };
@@ -26,6 +26,7 @@ export function HealthMemory({ language }: { language: Lang }) {
   const [urgent, setUrgent] = useState(false);
   const [error, setError] = useState('');
   const [summary, setSummary] = useState<Summary | null>(null);
+  const [sections, setSections] = useState<SummarySection[]>([...SUMMARY_SECTIONS]);
   const [copyState, setCopyState] = useState('');
   const [confirmReset, setConfirmReset] = useState(false);
 
@@ -45,9 +46,16 @@ export function HealthMemory({ language }: { language: Lang }) {
       setUrgent(Boolean(r.urgent)); setStatus(m.saved); setAdding(false); setForm(emptySymptomForm); await load();
     } catch { setError(m.error); }
   };
+  // Patient-reviewed copy (S4-12): the server builds exactly the chosen sections; all are chosen by default (the full summary).
+  const preview = (chosen: SummarySection[]) => getJson<Summary>('/api/consultation-summary/preview',
+    { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ include: chosen }) });
+  const choose = async (next: SummarySection[]) => {
+    setSections(next); setCopyState('');
+    if (summary) { try { setSummary(await preview(next)); } catch { setError(m.error); } }
+  };
   const prepare = async () => {
     setError(''); setCopyState('');
-    try { setSummary(await getJson<Summary>('/api/consultation-summary')); } catch { setError(m.error); }
+    try { setSummary(await preview(sections)); } catch { setError(m.error); }
   };
 
   const field = (k: 'symptom' | 'onsetText' | 'duration' | 'notes', max: number) =>
@@ -105,6 +113,13 @@ export function HealthMemory({ language }: { language: Lang }) {
 
     <section className="card profileCard" aria-labelledby="hm-summary"><div className="profileHead"><h3 id="hm-summary">{m.summaryTitle}</h3>
       <button className="primary small" onClick={() => void prepare()}>{m.prepareSummary}</button></div>
+      {summary && <fieldset className="summarySections noPrint"><legend>{m.chooseSections}</legend>
+        <div className="sectionChoices">{SUMMARY_SECTIONS.map(k => <label key={k} className="choice"><input type="checkbox" checked={sections.includes(k)}
+          onChange={() => void choose(sections.includes(k) ? sections.filter(x => x !== k) : SUMMARY_SECTIONS.filter(x => x === k || sections.includes(x)))} />
+          <span>{m.sections[k]}</span></label>)}</div>
+        <div className="editActions"><button className="ghost smallButton" onClick={() => void choose([...SUMMARY_SECTIONS])}>{m.selectAll}</button>
+          <button className="ghost smallButton" onClick={() => void choose([])}>{m.selectNone}</button></div>
+        <p className="muted small">{m.sectionsHint}</p></fieldset>}
       {summary && <div className="printArea consultSummary">
         <p className="reviewNote" role="note">{m.reviewBeforeSharing}</p>
         <pre lang="en" aria-label={m.summaryTitle}>{summary.text}</pre>

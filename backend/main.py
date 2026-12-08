@@ -17,6 +17,8 @@ from fastapi import FastAPI, HTTPException, Request, Response
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 import ai_providers as aip
+import care_circle
+import home
 import chat_memory as mem
 import chronology
 import config
@@ -228,6 +230,7 @@ def db():
         mem.create_table(conn)
         patient_context.create_table(conn)
         chronology.create_table(conn)
+        home.create_table(conn)
         conn.execute("CREATE TABLE IF NOT EXISTS patient_profile (patient_id TEXT PRIMARY KEY, profile TEXT NOT NULL, updated_at TEXT NOT NULL)")
         conn.execute("CREATE TABLE IF NOT EXISTS patient_preferences (patient_id TEXT PRIMARY KEY, language TEXT NOT NULL, updated_at TEXT NOT NULL)")
         conn.execute("CREATE TABLE IF NOT EXISTS symptom_summaries (id INTEGER PRIMARY KEY AUTOINCREMENT, conversation_id TEXT NOT NULL UNIQUE, patient_id TEXT NOT NULL, summary TEXT NOT NULL, created_at TEXT NOT NULL)")
@@ -655,6 +658,64 @@ def consultation_summary():
         summary = chronology.consultation_summary(conn, PATIENT["id"], PATIENT, profile, ctx.concerns(10), now)
         conn.commit()
         return summary
+
+
+@app.get("/api/home")
+def home_dashboard():
+    """Sprint 4 Home: today's snapshot, routine, appointment, pending reviews, recent activity and in-app reminders."""
+    now = datetime.now(TZ)
+    with db() as conn:
+        _active_meds(conn)
+        profile, _ = _load_profile(conn)
+        out = home.summary(conn, PATIENT["id"], profile, now)
+        conn.commit()
+        return {**out, "patient": _patient_view(conn)}
+
+
+@app.post("/api/reminders/{reminder_id}/dismiss")
+def dismiss_reminder(reminder_id: str):
+    """Hide an in-app reminder for today. It never confirms a dose or changes any record."""
+    now = datetime.now(TZ)
+    with db() as conn:
+        if not home.dismiss(conn, reminder_id, now):
+            raise HTTPException(422, "Unknown reminder")
+        conn.commit()
+    return home_dashboard()
+
+
+class SummaryPreview(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    include: list[str] = Field(default_factory=list, max_length=11)
+
+
+@app.post("/api/consultation-summary/preview")
+def consultation_summary_preview(payload: SummaryPreview):
+    """Patient-reviewed copy (S4-12): exactly the sections the patient chose. Nothing is sent anywhere."""
+    unknown = set(payload.include) - set(chronology.SUMMARY_SECTIONS)
+    if unknown:
+        raise HTTPException(422, "Unknown summary section")
+    now = datetime.now(TZ)
+    with db() as conn:
+        _active_meds(conn)
+        profile, _ = _load_profile(conn)
+        ctx = patient_context.PatientContextService(conn, PATIENT["id"], _load_profile)
+        return chronology.selected_summary(conn, PATIENT["id"], PATIENT, profile, ctx.concerns(10), now, set(payload.include))
+
+
+@app.get("/api/care-circle")
+def care_circle_options():
+    with db() as conn:
+        return care_circle.options(conn, PATIENT["id"])
+
+
+@app.post("/api/care-circle/preview")
+def care_circle_preview(payload: care_circle.PreviewRequest):
+    """SYNTHETIC caregiver preview built from the patient's own records; nothing is shared, sent or stored."""
+    now = datetime.now(TZ)
+    with db() as conn:
+        _active_meds(conn)
+        profile, _ = _load_profile(conn)
+        return care_circle.preview(conn, PATIENT["id"], PATIENT, profile, payload, now)
 
 
 @app.get("/api/medications/history")
@@ -1279,6 +1340,7 @@ def reset_demo_all(payload: Optional[Confirmed] = None):
         files = rx.stored_files(conn, PATIENT["id"])
         rx.delete_all(conn, PATIENT["id"])
         schedule.reset_to_baseline(conn, PATIENT["id"], MEDICATIONS, now.isoformat())
+        conn.execute("DELETE FROM reminder_dismissals")
         for table in ("conversations", "symptom_summaries", "symptom_journal", "patient_concerns"):
             conn.execute(f"DELETE FROM {table} WHERE patient_id=?", (PATIENT["id"],))
         conn.execute("DELETE FROM confirmations")

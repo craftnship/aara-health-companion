@@ -6,6 +6,12 @@ import { VoiceMode } from './VoiceMode';
 import { VoiceSession, type VoiceReply, type VoiceSnapshot } from './voiceSession';
 import { DESTINATIONS, isDestination, localCommand } from './voiceCommands';
 import { voiceStrings } from './voiceUi';
+import { HomeScreen } from './HomeScreen';
+import { ConfirmDoseDialog } from './ConfirmDoseDialog';
+import { SettingsDialog } from './SettingsDialog';
+import { CareCircle } from './CareCircle';
+import { NAV_ICONS, SCREENS, navLabel, screenForTarget, type Screen } from './navUi';
+import { SETTINGS_STRINGS, prefClasses, readPrefs, savePrefs, type DisplayPrefs } from './prefs';
 import { deploymentInfo, optionalFeatureNotes } from './features';
 import { classifySpeechError, isSilentSpeechError, speechDiagnostic, speechEnvironment } from './speechErrors';
 import { ProfileScreen } from './ProfileScreen';
@@ -29,7 +35,11 @@ function App(){
  const t=strings(language);
  const serverPreferenceApplied=useRef(false);
  // Screens share this App state, so an active symptom conversation survives navigation.
- const [screen,setScreen]=useState<'today'|'prescriptions'|'profile'>('today');
+ const [screen,setScreen]=useState<Screen>('home');
+ // Display preferences (device-only, no health data) and the dashboard refresh signal.
+ const [prefs,setPrefs]=useState<DisplayPrefs>(()=>readPrefs());
+ const [settingsOpen,setSettingsOpen]=useState(false);
+ const [homeKey,setHomeKey]=useState(0);
  const [nextAppointment,setNextAppointment]=useState<Item|null|undefined>(undefined);
  const p=profileStrings(language);
  const rxs=rxStrings(language);
@@ -66,7 +76,7 @@ function App(){
  const [pendingSection,setPendingSection]=useState<string|null>(null);
  const refresh=async()=>{
   const r=await fetch('/api/medications');if(!r.ok)throw new Error('Unable to load patient');
-  const data:MedicinesResponse=await r.json();setRecord(data);
+  const data:MedicinesResponse=await r.json();setRecord(data);setHomeKey(k=>k+1);
   if(!serverPreferenceApplied.current){serverPreferenceApplied.current=true;const lang=resolveLanguage(data.patient.language,readStoredLanguage());setLanguage(lang);storeLanguage(lang);}
  };
  useEffect(()=>{
@@ -78,6 +88,18 @@ function App(){
   if(saved)fetch(`/api/chat/${saved}`).then(r=>r.ok?r.json():null).then(d=>{if(d){const restored=restoreChat(d);chatRef.current=restored;setChat(restored);}else storeChatId(null);}).catch(()=>{});
   return ()=>window.speechSynthesis?.cancel();
  },[]);
+ useEffect(()=>{
+  const root=document.documentElement;root.classList.remove('text-large','reduce-motion');
+  prefClasses(prefs).forEach(c=>root.classList.add(c));savePrefs(prefs);
+ },[prefs]);
+ // Mobile bottom navigation: reserve exactly its measured height (it grows with large text, longer labels and safe areas).
+ useEffect(()=>{
+  const navEl=document.querySelector('.appNav');const root=document.documentElement;
+  if(!navEl||typeof ResizeObserver==='undefined')return;
+  const apply=()=>root.style.setProperty('--nav-space',`${Math.ceil(navEl.getBoundingClientRect().height)}px`);
+  const ro=new ResizeObserver(apply);ro.observe(navEl);apply();
+  return ()=>ro.disconnect();
+ },[]);
  // Never keep listening in the background: a hidden tab pauses, leaving the page ends the voice session.
  useEffect(()=>{
   const onVis=()=>voiceRef.current?.visibilityChanged(document.hidden);
@@ -86,7 +108,7 @@ function App(){
   return ()=>{document.removeEventListener('visibilitychange',onVis);window.removeEventListener('pagehide',onHide);voiceRef.current?.end();};
  },[]);
  // Leaving the Today screen (where Voice Mode lives) ends the voice session; the conversation itself is kept.
- useEffect(()=>{if(screen!=='today')voiceRef.current?.end();},[screen]);
+ useEffect(()=>{if(screen!=='ask')voiceRef.current?.end();},[screen]);   // leaving Ask Aara turns the microphone off
  useEffect(()=>{
   if(!pendingSection)return;
   const el=document.getElementById(pendingSection);
@@ -158,6 +180,7 @@ function App(){
   voiceRef.current=session;
   return session;
  };
+ const goTo=(target:Screen,section:string|null=null)=>{setScreen(target);setPendingSection(section);};
  const openVoice=()=>{stoppedByUserRef.current=true;recognition?.stop();setListening(false);setNavigatedTo(null);const s=voiceSession();setVoiceSnap(s.snapshot);setVoiceOpen(true);};
  const startVoice=()=>{setNavigatedTo(null);setError('');voiceSession().start();};
  const closeVoice=()=>{voiceRef.current?.end();setVoiceOpen(false);};
@@ -214,13 +237,23 @@ function App(){
  };
  const formatTime=(time:string)=>{const [h,m]=time.split(':').map(Number);return new Date(2020,0,1,h,m).toLocaleTimeString(language,{hour:'numeric',minute:'2-digit'});};
  return <div className="shell" lang={language}>
-  <header><div className="logo">aara<span>.</span></div><span className="tag">{t.tag}</span></header>
+  <a className="skipLink" href="#main">{SETTINGS_STRINGS[language].skip}</a>
+  <header><div className="logo" aria-label="Aara">aara<span>.</span></div><span className="tag">{t.tag}</span>
+   <button className="settingsButton" onClick={()=>setSettingsOpen(true)}>{SETTINGS_STRINGS[language].open}</button></header>
   <div className="demo">{t.demoBanner}</div>
   {deployment.hostedDemo&&<div className="publicDemo" role="note">{t.publicDemo}</div>}
-  <nav className="screens" aria-label="Aara">{(['today','prescriptions','profile'] as const).map(s=><button key={s} aria-current={screen===s?'page':undefined} className={screen===s?'selected':''} onClick={()=>setScreen(s)}>{s==='today'?p.navToday:s==='prescriptions'?rxs.nav:p.navProfile}</button>)}</nav>
-  {screen==='prescriptions'?<PrescriptionScreen language={language} onScheduleChanged={()=>{refresh().catch(e=>setError(String(e)));}} onOpenToday={()=>setScreen('today')} uploadsEnabled={deployment.uploadsEnabled} onSpeak={(text,lang)=>void speak(text,lang)}/>
-  :screen==='profile'?<ProfileScreen language={language} conversationActive={active} onBackToConversation={()=>setScreen('today')} onSaved={d=>setNextAppointment(d.nextAppointment)}/>:<>
-  <section className="intro"><p className="eyebrow">{t.eyebrow}</p><h1>{t.greeting(patientName(record?.patient,language))}</h1><p>{t.introSub}</p></section>
+  <nav className="screens appNav" aria-label="Aara">{SCREENS.map(s=><button key={s} aria-current={screen===s?'page':undefined}
+   className={(screen===s?'selected ':'')+(s==='ask'?'navAsk':'')} onClick={()=>goTo(s)}><span className="navIcon" aria-hidden="true">{NAV_ICONS[s]}</span><span className="navText">{navLabel(s,language)}</span></button>)}</nav>
+  <main id="main" tabIndex={-1}>
+  {screen==='records'?<PrescriptionScreen language={language} onScheduleChanged={()=>{refresh().catch(e=>setError(String(e)));}} onOpenToday={()=>goTo('home')} uploadsEnabled={deployment.uploadsEnabled} onSpeak={(text,lang)=>void speak(text,lang)}/>
+  :screen==='health'?<ProfileScreen language={language} conversationActive={active} onBackToConversation={()=>goTo('ask')} onSaved={d=>{setNextAppointment(d.nextAppointment);setHomeKey(k=>k+1);}}/>
+  :screen==='circle'?<CareCircle language={language}/>
+  :screen==='home'?<HomeScreen language={language} patientName={patientName(record?.patient,language)} refreshKey={homeKey} chatCount={chat.messages.length}
+    formatTime={formatTime} greeting={t.greeting(patientName(record?.patient,language))} intro={t.introSub}
+    onTalk={()=>{goTo('ask','ask-aara');openVoice();}} onType={()=>{goTo('ask');setTimeout(()=>questionInputRef.current?.focus(),0);}}
+    onContinue={()=>goTo('ask','ask-aara')} onConfirmDose={id=>setConfirmation(id)} onGo={(target,section)=>goTo(target,section??null)}
+    onChangeLanguage={()=>setSettingsOpen(true)}/>
+  :<>
   <section className="voice card" id="ask-aara" tabIndex={-1}>
     <div className="label">{t.assistantLabel}</div><h2>{t.askHeading}</h2>
     <p>{t.askSub}</p>
@@ -245,24 +278,21 @@ function App(){
     </div>
     <ChatPanel language={language} messages={chat.messages} busy={busy} youLabel={t.you} formatTime={formatTime}
      onAsk={text=>void ask(text)} onAction={(a,id)=>chatAction(a,id)}
-     onNavigate={target=>{if(target==='today'||target==='prescriptions'||target==='profile')setScreen(target);}}
+     onNavigate={target=>{const next=screenForTarget(target);if(next)goTo(next);}}
      onConfirmDose={id=>{if(record?.medications.some(m=>m.id===id&&!m.confirmed_at))setConfirmation(id);}}
      onRetry={retry} onReplay={(text,lang)=>void speak(text,lang)}/>
     {active&&<p className="chatNote">{t.chatNote}</p>}
   </section>
   {error&&<div className="error" role="alert">{error}</div>}
-  <section id="medication-schedule" tabIndex={-1}><div className="sectionTitle"><h2>{t.scheduleTitle}</h2><span>{t.verifiedSample}</span></div>
-   <div className="medList">{record?.medications.map(m=><div className="med card" key={m.id}><div className="time">{formatTime(m.time)}</div><div className="medBody"><strong>{m.name} {m.strength}</strong><small>{instructionFor(m,language)||rxs.notRecorded}</small><span className={'chip rx-'+(m.verification==='patient_confirmed'?'patient_confirmed':'verified')}>{medSourceLabel(m.verification,rxs)}</span><span className={'status '+(m.confirmed_at?'taken':'')}>{m.confirmed_at?t.patientConfirmed:t.awaitingConfirmation}</span></div>{!m.confirmed_at&&<button className="smallButton" onClick={()=>setConfirmation(m.id)}>{t.iTookThis}</button>}</div>)}</div>
-  </section>
-  <section className="care card"><div className="label">{t.followUpLabel}</div>
-   {nextAppointment===undefined?null:nextAppointment?<><h3>{localized(nextAppointment,'purpose',language)??p.nextAppointment}</h3>
-    <p>{formatIsoDate(String(nextAppointment.date),language)} · {nextAppointment.time?String(nextAppointment.time):`${p.fields.time}: ${p.notRecorded}`}{nextAppointment.doctor?` · ${String(nextAppointment.doctor)}`:''}</p></>
-    :<p>{p.noUpcoming}</p>}
-   <button className="smallButton" onClick={()=>setScreen('profile')}>{p.viewProfile}</button></section>
   </>}
+  {screen!=='ask'&&error&&<div className="error" role="alert">{error}</div>}
+  </main>
   {optionalNotes.length>0&&<div className="featureNotes" aria-label="Optional features" lang="en">{optionalNotes.map(n=><p key={n}>{n}</p>)}</div>}
   <footer>{t.footer}</footer>
-  {confirmation&&<div className="overlay"><div className="modal"><h2>{t.confirmTitle}</h2><p>{t.confirmText(record?.medications.find(x=>x.id===confirmation)?.name??'')}</p><button className="primary" onClick={()=>void confirm(confirmation)}>{t.confirmYes}</button><button onClick={()=>setConfirmation(null)}>{t.confirmCancel}</button></div></div>}
+  {confirmation&&<ConfirmDoseDialog title={t.confirmTitle} text={t.confirmText(record?.medications.find(x=>x.id===confirmation)?.name??'')}
+   yes={t.confirmYes} cancel={t.confirmCancel} onYes={()=>void confirm(confirmation)} onCancel={()=>setConfirmation(null)}/>}
+  {settingsOpen&&<SettingsDialog language={language} prefs={prefs} rate={rate} onPrefs={setPrefs} onLanguage={l=>void changeLanguage(l)}
+   onRate={r=>{const v=clampRate(r);setRate(v);try{localStorage.setItem('aara.speechRate',String(v));}catch{/* storage blocked */}}} onClose={()=>setSettingsOpen(false)}/>}
  </div>;
 }
 

@@ -290,8 +290,9 @@ test('local command phrases (English, Tamil, Hindi) and their limits', () => {
 });
 
 test('navigation is an allowlist of real screens and sections only', () => {
-  assert.deepEqual(Object.keys(DESTINATIONS).sort(), ['ask', 'prescriptions', 'profile', 'schedule', 'summary', 'symptoms', 'today']);
-  for (const d of Object.values(DESTINATIONS)) assert.ok(['today', 'prescriptions', 'profile'].includes(d.screen));
+  // Sprint 4: same allowlist, mapped onto the new screens, plus the timeline and the Care Circle demo.
+  assert.deepEqual(Object.keys(DESTINATIONS).sort(), ['ask', 'circle', 'prescriptions', 'profile', 'schedule', 'summary', 'symptoms', 'timeline', 'today']);
+  for (const d of Object.values(DESTINATIONS)) assert.ok(['home', 'ask', 'health', 'records', 'circle'].includes(d.screen));
   for (const bad of ['javascript:alert(1)', 'https://example.com', 'constructor', '__proto__', '../admin']) assert.equal(isDestination(bad), false, bad);
 });
 

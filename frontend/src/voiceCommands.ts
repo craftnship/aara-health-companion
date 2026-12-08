@@ -5,15 +5,18 @@
 // backend command can ever be produced from speech.
 import type { LocalCommand } from './voiceSession.ts';
 
-export type Screen = 'today' | 'prescriptions' | 'profile';
+export type Screen = 'home' | 'ask' | 'health' | 'records' | 'circle';
+// Sprint 4: destinations point at the new screens (Home, Ask Aara, My Health, Records, Care Circle); same allowlist idea.
 export const DESTINATIONS = {
-  today: { screen: 'today', section: null },
-  ask: { screen: 'today', section: 'ask-aara' },
-  schedule: { screen: 'today', section: 'medication-schedule' },
-  prescriptions: { screen: 'prescriptions', section: null },
-  profile: { screen: 'profile', section: null },
-  symptoms: { screen: 'profile', section: 'hm-symptoms' },
-  summary: { screen: 'profile', section: 'hm-summary' },
+  today: { screen: 'home', section: null },
+  ask: { screen: 'ask', section: 'ask-aara' },
+  schedule: { screen: 'home', section: 'medication-schedule' },
+  prescriptions: { screen: 'records', section: null },
+  profile: { screen: 'health', section: null },
+  symptoms: { screen: 'health', section: 'hm-symptoms' },
+  timeline: { screen: 'health', section: 'hm-timeline' },
+  summary: { screen: 'health', section: 'hm-summary' },
+  circle: { screen: 'circle', section: null },
 } as const satisfies Record<string, { screen: Screen; section: string | null }>;
 export type Destination = keyof typeof DESTINATIONS;
 
@@ -36,8 +39,10 @@ const NAV: [Destination, RegExp[]][] = [
   ['symptoms', [/\bsymptom (?:journal|diary|list)\b/, /\bmy symptoms\b/, /அறிகுறி(?:கள்)? (?:பதிவு|டைரி|journal)/, /लक्षण (?:डायरी|सूची|journal)/]],
   ['summary', [/\b(?:consultation|doctor(?:'s)?) summary\b/, /(?:ஆலோசனை|டாக்டர்|மருத்துவர்)\S* (?:summary|சுருக்கம்)/, /(?:परामर्श|डॉक्टर) (?:का )?(?:सारांश|summary)/]],
   ['schedule', [/\b(?:medication|medicine) schedule\b/, /\bmy schedule\b/, /மருந்து அட்டவணை/, /दवा(?:ई)? (?:की )?(?:सूची|समय-सारणी|schedule)/]],
-  ['prescriptions', [/\bprescriptions?\b/, /மருந்துச்சீட்டு/, /पर्च[ेा]/]],
-  ['profile', [/\b(?:health )?profile\b/, /சுயவிவரம்/, /प्रोफाइल|प्रोफ़ाइल/]],
+  ['timeline', [/\b(?:health )?timeline\b/, /காலவரிசை/, /समयरेखा/]],
+  ['circle', [/\bcare circle\b/, /பராமரிப்பு வட்டம்/, /केयर सर्कल/]],
+  ['prescriptions', [/\bprescriptions?\b/, /\brecords\b/, /மருந்துச்சீட்டு/, /पर्च[ेा]/]],
+  ['profile', [/\b(?:health )?profile\b/, /\bmy health\b/, /சுயவிவரம்/, /என் உடல்நலம்/, /प्रोफाइल|प्रोफ़ाइल/, /मेरा स्वास्थ्य/]],
   ['ask', [/\bask aara\b/, /\bconversation\b/]],
   ['today', [/\bhome(?: screen| page)?\b/, /\btoday (?:screen|page)\b/, /முகப்பு/, /होम/]],
 ];
