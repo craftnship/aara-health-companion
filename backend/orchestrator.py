@@ -579,7 +579,7 @@ class Orchestrator:
     def _non_clinical(self, task, text, lang, navigate=None) -> dict:
         """Greetings, app help and navigation. Gemini is tried ONLY if enabled and the text is screened non-clinical."""
         local = aip.LocalAIProvider()
-        request = aip.ProviderRequest(task=task, language=lang, text=text)
+        request = aip.ProviderRequest(task=task, language=lang)   # canonical task id only; the user's text is never sent
         provider, fallback, result = "local", False, None
         if task != "navigation":
             external = self.d.provider_factory()

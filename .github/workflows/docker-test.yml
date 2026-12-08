@@ -3,7 +3,7 @@ name: Aara Docker Verification
 
 on:
   push:
-    branches: [main]
+    branches: [main, round-3]
   workflow_dispatch:
 
 jobs:

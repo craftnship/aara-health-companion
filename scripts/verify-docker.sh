@@ -48,6 +48,20 @@ MID=$(echo "$M" | field "['medicine_id']")
 curl -fsS --max-time 10 -X POST "$BASE/api/confirm" -H 'Content-Type: application/json' \
   -d "{\"medicine_id\":\"$MID\",\"explicitly_confirmed\":true}" | grep -q confirmed_by_patient && pass "dose confirmation saved ($MID)" || fail "confirm"
 
+echo "== Ask Aara chat (/api/chat, local provider, no key)"
+F2=$(get /api/features)
+[ "$(echo "$F2" | field "['assistant']['provider']")" = "local" ] && pass "/api/features: assistant provider is local (external AI off)" || fail "provider: $F2"
+chat() { curl -fsS --max-time 10 -X POST "$BASE/api/chat" -H 'Content-Type: application/json' -d "$1"; }
+C1=$(chat '{"message":"When should I take Metformin?","language":"en-IN"}')
+CHAT_ID=$(echo "$C1" | field "['conversation_id']")
+[ "$(echo "$C1" | field "['intent']")" = "MEDICINE_INFORMATION" ] && [ "$(echo "$C1" | field "['provider_used']")" = "local" ] \
+  && pass "/api/chat answers a medicine question locally" || fail "chat 1: $C1"
+C2=$(chat "{\"message\":\"When was that changed?\",\"language\":\"en-IN\",\"conversation_id\":\"$CHAT_ID\"}")
+[ "$(echo "$C2" | field "['intent']")" = "MEDICATION_HISTORY" ] && echo "$C2" | field "['answer']" | grep -q "Metformin" \
+  && pass "follow-up 'When was that changed?' resolved to Metformin" || fail "chat 2: $C2"
+[ "$(get /api/chat/$CHAT_ID | field "['turns'].__len__()")" = "4" ] && pass "chat session restorable (4 turns)" || fail "chat session"
+curl -fsS --max-time 10 -X POST "$BASE/api/chat/$CHAT_ID/reset" | grep -q '"removed":true' && pass "chat session reset" || fail "chat reset"
+
 echo "== No-key symptom conversation"
 S1=$(ask '{"text":"எனக்கு லைட்டா தல சுத்துற மாதிரி இருக்கு","language":"ta-IN"}')
 CID=$(echo "$S1" | field "['conversationId']")

@@ -139,7 +139,7 @@ def test_sdk_is_lazy_and_called_with_documented_arguments(monkeypatch):
             captured["models"] = self.models
     monkeypatch.setattr("google.genai.Client", FakeGenaiClient)
     p = aip.GeminiAIProvider(FAKE_KEY, "gemini-3.5-flash-lite", 4.5)
-    assert p.generate(aip.ProviderRequest("greeting", "en", "hello")).answer == "Hello there."
+    assert p.generate(aip.ProviderRequest("greeting", "en")).answer == "Hello there."
     assert captured["timeout_ms"] == 4500
     cfg = captured["models"].calls[0]["config"]
     assert set(cfg) <= set(types.GenerateContentConfig.model_fields), "only real GenerateContentConfig fields"
@@ -158,8 +158,10 @@ def test_allowed_help_goes_to_gemini_with_only_screened_text(client, gemini):
     assert r["answer"].startswith("Tap the microphone")
     assert {"type": "navigate", "target": "prescriptions"} in [{"type": a["type"], **a["payload"]} for a in r["suggested_actions"]]
     sent = gemini.models.calls[-1]["contents"]
-    assert "What can you do?" in sent and "dizzy" not in sent, "no conversation history is sent"
-    assert "Meenakshi" not in json.dumps(gemini.models.calls), "no patient identity is sent"
+    assert sent == "task=app_help; language=English", "only the canonical task id and language are sent"
+    everything = json.dumps(gemini.models.calls, ensure_ascii=False, default=str)
+    for private in ("What can you do", "dizzy", "Meenakshi", "meenakshi"):
+        assert private not in everything, f"{private!r} reached the external provider"
 
 
 @pytest.mark.parametrize("text", [
@@ -211,7 +213,7 @@ def test_greeting_fallback_in_each_language(client, gemini):
 
 def test_external_provider_never_handles_disallowed_tasks():
     with pytest.raises(aip.ProviderError) as e:
-        aip.GeminiAIProvider(FAKE_KEY, client=FakeClient(reply="{}")).generate(aip.ProviderRequest("medication", "en", "x"))
+        aip.GeminiAIProvider(FAKE_KEY, client=FakeClient(reply="{}")).generate(aip.ProviderRequest("medication", "en"))
     assert e.value.kind == "refused_task"
     with pytest.raises(aip.ProviderError):
         aip.GeminiAIProvider("")
@@ -524,3 +526,12 @@ def test_chat_request_validation_http(client):
     assert client.post("/api/chat", json={"message": "", "language": "en-IN"}).status_code == 422
     assert client.post("/api/chat", json={"message": "x" * 501}).status_code == 422
     assert client.post("/api/chat", json={"action": "delete_everything"}).status_code == 422
+
+
+def test_user_text_never_reaches_the_external_provider(client, gemini):
+    """Even text that passes screening (greeting / app help) is replaced by a canonical task id."""
+    for lang, text in (("en-IN", "hello"), ("hi-IN", "नमस्ते"), ("ta-IN", "வணக்கம்"), ("en-IN", "How do I use this app?")):
+        chat(client, text, lang)
+    sent = [c["contents"] for c in gemini.models.calls]
+    assert sent and all(re.fullmatch(r"task=(?:greeting|app_help); language=(?:English|Hindi|Tamil)", s) for s in sent), sent
+    assert "How do I use" not in json.dumps(gemini.models.calls, ensure_ascii=False, default=str)
