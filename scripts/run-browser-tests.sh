@@ -14,11 +14,22 @@ E2E="$ROOT/e2e"
 WORK="$(mktemp -d)"
 EVIDENCE="${AARA_E2E_EVIDENCE:-$E2E/evidence}"
 PIDS=()
-cleanup() { for p in "${PIDS[@]:-}"; do [ -n "$p" ] && kill "$p" 2>/dev/null || true; done; rm -rf "$WORK"; }
+# Stop only what this script started, and WAIT for it to exit so its ports are free when the script returns
+# (a following run, e.g. the next CI step, would otherwise find port 8000 still bound).
+cleanup() {
+  for p in "${PIDS[@]:-}"; do [ -n "$p" ] && kill "$p" 2>/dev/null || true; done
+  for p in "${PIDS[@]:-}"; do [ -n "$p" ] && wait "$p" 2>/dev/null || true; done
+  rm -rf "$WORK" 2>/dev/null || true
+}
 trap cleanup EXIT
 
+# Refuse to run if another process holds a port; allow a just-stopped server a few seconds to release it.
 for port in 8000 3100; do
-  if (exec 3<>/dev/tcp/127.0.0.1/$port) 2>/dev/null; then echo "Port $port is already in use; stop that process first." >&2; exit 2; fi
+  for attempt in $(seq 1 15); do
+    (exec 3<>/dev/tcp/127.0.0.1/$port) 2>/dev/null || break
+    [ "$attempt" = 15 ] && { echo "Port $port is already in use; stop that process first." >&2; exit 2; }
+    sleep 1
+  done
 done
 
 if [ ! -x "$E2E/.venv/bin/python" ]; then
