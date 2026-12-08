@@ -7,16 +7,18 @@ logged or sent to the browser: only a configured/not-configured flag.
 """
 import os
 
-# Reserved for a possible future server-side integration. No Gemini/AI feature is implemented in this
-# build, so a key never enables anything; it is only reported as present or absent.
+# Optional external AI (Gemini). Disabled by default; when enabled it is used ONLY for app help and greetings on
+# text screened as non-clinical. Medical and patient-record questions always use Aara's built-in rules.
 OPTIONAL_INTEGRATIONS = {
     "ai_language_assistant": {
         "env": "GEMINI_API_KEY",
-        "label": "Optional AI integration (not included in this demo build)",
-        "missing": ("Not configured (GEMINI_API_KEY not set) and not required. This build has no Gemini or other AI "
-                    "feature: medication answers and symptom conversations use Aara's built-in rules and work without any API key."),
-        "configured": ("GEMINI_API_KEY is set, but this build has no Gemini or other AI feature and makes no external AI calls; "
-                       "built-in rules are used for all answers and all safety checks."),
+        "label": "Optional Gemini app guide (app help and greetings only)",
+        "missing": ("Not configured (GEMINI_API_KEY not set) and not required. Gemini is optional and only ever used for "
+                    "app-help text; medication answers and symptom conversations use Aara's built-in rules and work without any API key."),
+        "configured_inactive": ("GEMINI_API_KEY is set but Gemini is not enabled ({reason}). Aara's built-in rules answer everything, "
+                                "and no health information is ever sent to Gemini."),
+        "active": ("Enabled for app help and greetings only. Health, medication and symptom questions always use Aara's built-in "
+                   "rules; no health information is sent to Gemini."),
     },
 }
 
@@ -33,17 +35,27 @@ def _is_set(name: str) -> bool:
     return bool(os.getenv(name, "").strip())
 
 
-def feature_status() -> dict:
+def feature_status(provider_status=None) -> dict:
+    """Per-feature availability. `provider_status` is ai_providers.ProviderStatus; key values are never included."""
     features = {name: {"available": True, "requiresCredentials": False, "message": text}
                 for name, text in BUILT_IN_FEATURES.items()}
-    for name, spec in OPTIONAL_INTEGRATIONS.items():
-        configured = _is_set(spec["env"])
-        features[name] = {"available": False, "optional": True, "requiresCredentials": True, "credentialsConfigured": configured,
-                          "label": spec["label"], "message": spec["configured" if configured else "missing"]}
+    spec = OPTIONAL_INTEGRATIONS["ai_language_assistant"]
+    configured = _is_set(spec["env"])
+    active = bool(provider_status and provider_status.active == "gemini")
+    if active:
+        message = spec["active"]
+    elif configured:
+        reason = (provider_status.reason if provider_status and provider_status.reason else "set AARA_AI_PROVIDER=gemini to enable")
+        message = spec["configured_inactive"].format(reason=reason)
+    else:
+        message = spec["missing"]
+    features["ai_language_assistant"] = {"available": active, "optional": True, "requiresCredentials": True,
+                                         "credentialsConfigured": configured, "label": spec["label"], "message": message}
     return features
 
 
 def startup_summary() -> str:
     """One log line describing the mode; names env vars only, never their values."""
     parts = [f"{spec['env']}={'set' if _is_set(spec['env']) else 'not set'}" for spec in OPTIONAL_INTEGRATIONS.values()]
+    parts.append(f"AARA_AI_PROVIDER={(os.getenv('AARA_AI_PROVIDER') or 'local').strip().lower() or 'local'}")
     return "Aara starting in no-key synthetic demo mode; optional integrations: " + (", ".join(parts) or "none")

@@ -158,12 +158,19 @@ def test_dockerignore_keeps_host_files_and_secrets_out():
 
 def test_no_paid_or_network_dependencies():
     reqs = {l.split("==")[0].strip().lower() for l in _read(BACKEND / "requirements.txt").splitlines() if l.strip()}
-    assert reqs == {"fastapi", "uvicorn", "pydantic"}
+    assert reqs == {"fastapi", "uvicorn", "pydantic", "google-genai"}
     pkg = json.loads(_read(FRONTEND / "package.json"))
     assert set(pkg["dependencies"]) == {"react", "react-dom"}
+    network = r"(?:import|from)\s+(?:requests|httpx|openai|anthropic|google)\b"
     for src in list(BACKEND.glob("*.py")):
         text = src.read_text()
-        assert not re.search(r"^\s*(?:import|from)\s+(?:requests|httpx|openai|anthropic|google)\b", text, re.M), src.name
+        if src.name == "ai_providers.py":
+            # The only external-AI module: google.genai may be imported, but only lazily inside a function,
+            # so startup (and the default local provider) never loads it.
+            assert not re.search(r"^" + network, text, re.M), "google.genai must not be imported at module level"
+            assert not re.search(r"(?:import|from)\s+(?:requests|httpx|openai|anthropic)\b", text)
+            continue
+        assert not re.search(r"^\s*" + network, text, re.M), src.name
     for src in list((FRONTEND / "src").glob("*.ts*")) + [FRONTEND / "index.html"]:
         assert not re.search(r"https?://(?!localhost|127\.0\.0\.1)", src.read_text()), f"external URL in {src.name}"
 

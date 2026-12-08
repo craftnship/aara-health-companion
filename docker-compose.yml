@@ -3,8 +3,11 @@ services:
     build: ./backend
     environment:
       - AARA_DB_PATH=/data/aara.db
-      # Optional and unused by demo features; empty by default, so no .env file is needed.
+      # Optional Gemini app guide: off by default (local), so no .env file or key is needed.
+      - AARA_AI_PROVIDER=${AARA_AI_PROVIDER:-local}
       - GEMINI_API_KEY=${GEMINI_API_KEY:-}
+      - AARA_GEMINI_MODEL=${AARA_GEMINI_MODEL:-gemini-3.5-flash-lite}
+      - AARA_AI_TIMEOUT_SECONDS=${AARA_AI_TIMEOUT_SECONDS:-6}
     volumes:
       - aara_data:/data
     expose:

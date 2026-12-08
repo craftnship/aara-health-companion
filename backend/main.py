@@ -16,10 +16,14 @@ from zoneinfo import ZoneInfo
 from fastapi import FastAPI, HTTPException, Request, Response
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
+import ai_providers as aip
+import chat_memory as mem
 import config
 import conversation as conv
 import health_profile as hp
 import hosting
+import orchestrator as orch
+import patient_context
 import prescriptions as rx
 import schedule
 
@@ -218,6 +222,8 @@ def db():
         conn.execute("CREATE INDEX IF NOT EXISTS idx_conversations_patient_status ON conversations (patient_id, status, updated_at)")
         schedule.create_tables(conn)
         rx.create_tables(conn)
+        mem.create_table(conn)
+        patient_context.create_table(conn)
         conn.execute("CREATE TABLE IF NOT EXISTS patient_profile (patient_id TEXT PRIMARY KEY, profile TEXT NOT NULL, updated_at TEXT NOT NULL)")
         conn.execute("CREATE TABLE IF NOT EXISTS patient_preferences (patient_id TEXT PRIMARY KEY, language TEXT NOT NULL, updated_at TEXT NOT NULL)")
         conn.execute("CREATE TABLE IF NOT EXISTS symptom_summaries (id INTEGER PRIMARY KEY AUTOINCREMENT, conversation_id TEXT NOT NULL UNIQUE, patient_id TEXT NOT NULL, summary TEXT NOT NULL, created_at TEXT NOT NULL)")
@@ -297,7 +303,10 @@ def _upload_dir():
 @app.get("/api/features")
 def features():
     """Feature-level availability. Reports whether optional credentials are configured, never their values."""
-    return {"apiKeyRequired": False, "features": config.feature_status(), "deployment": hosting.deployment_info()}
+    status = aip.AIProviderFactory.settings(hosted=hosting.is_hosted_demo())
+    return {"apiKeyRequired": False, "features": config.feature_status(status), "deployment": hosting.deployment_info(),
+            "assistant": {"provider": status.active, "externalAllowedTasks": list(aip.ALLOWED_TASKS) if status.active != "local" else [],
+                          "medicalQuestions": "local"}}
 
 def _confirmed_today(conn, now):
     rows = conn.execute("SELECT medicine_id, confirmed_at FROM confirmations WHERE local_date=?", (now.date().isoformat(),)).fetchall()
@@ -975,36 +984,37 @@ def _continue(conn, state, text, language, now):
     return _conversation_payload(state, reply, language, transcript=text, summary=summary)
 
 
+def _ask_core(conn, text, language, conversation_id, now, style="friendly"):
+    """The deterministic Aara engine behind both /api/ask and /api/chat. Caller owns the transaction."""
+    state = _load_conversation(conn, conversation_id) if conversation_id else None
+    if state and state["status"] == "active":
+        return _continue(conn, state, text, language, now)
+    response = answer(text, language, now, style=style, confirmed=_confirmed_today(conn, now),
+                      profile=_load_profile(conn)[0], medications=_active_meds(conn),
+                      discontinued=schedule.medicines(conn, PATIENT["id"], status="discontinued"))
+    if response["intent"] == "unknown" and not state:
+        # Safety net for voice clients that lost the id (e.g. a reply sent before the page restored it):
+        # a short answer such as "அரை மணி நேரமா" belongs to the patient's recent active conversation.
+        recent = _recent_active_conversation(conn, now)
+        if recent:
+            return _continue(conn, recent, text, language, now)
+    if response["intent"] == "symptom":
+        state, reply = _start_conversation(conn, language, now, text=text)
+        return _conversation_payload(state, reply, language, transcript=text)
+    safety_level = {"urgent": "urgent", "follow_up": "follow_up"}.get(response["safety"], "normal")
+    return {"transcript": text, "language": language, "source": SOURCE, "mode": "no-key-demo", **response,
+            "conversationId": None, "conversationStatus": None, "questionType": None, "safetyLevel": safety_level,
+            "requiresUserResponse": False}
+
+
 @app.post("/api/ask")
 def ask(payload: Question):
     now = datetime.now(TZ)
     with db() as conn:
         conn.execute("BEGIN IMMEDIATE")
-        state = _load_conversation(conn, payload.conversation_id) if payload.conversation_id else None
-        if state and state["status"] == "active":
-            result = _continue(conn, state, payload.text, payload.language, now)
-            conn.commit()
-            return result
-        response = answer(payload.text, payload.language, now, style=payload.style, confirmed=_confirmed_today(conn, now),
-                          profile=_load_profile(conn)[0], medications=_active_meds(conn),
-                          discontinued=schedule.medicines(conn, PATIENT["id"], status="discontinued"))
-        if response["intent"] == "unknown" and not state:
-            # Safety net for voice clients that lost the id (e.g. a reply sent before the page restored it):
-            # a short answer such as "அரை மணி நேரமா" belongs to the patient's recent active conversation.
-            recent = _recent_active_conversation(conn, now)
-            if recent:
-                result = _continue(conn, recent, payload.text, payload.language, now)
-                conn.commit()
-                return result
-        if response["intent"] == "symptom":
-            state, reply = _start_conversation(conn, payload.language, now, text=payload.text)
-            conn.commit()
-            return _conversation_payload(state, reply, payload.language, transcript=payload.text)
-        conn.rollback()
-    safety_level = {"urgent": "urgent", "follow_up": "follow_up"}.get(response["safety"], "normal")
-    return {"transcript": payload.text, "language": payload.language, "source": SOURCE, "mode": "no-key-demo", **response,
-            "conversationId": None, "conversationStatus": None, "questionType": None, "safetyLevel": safety_level,
-            "requiresUserResponse": False}
+        result = _ask_core(conn, payload.text, payload.language, payload.conversation_id, now, payload.style)
+        conn.commit()
+    return result
 
 
 @app.post("/api/conversations")
@@ -1045,52 +1055,110 @@ def conversation_message(conversation_id: str, payload: ConversationMessage):
     return result
 
 
-@app.post("/api/conversations/{conversation_id}/repeat")
-def repeat_question(conversation_id: str, payload: ConversationControl):
+def _symptom_control(conn, verb, conversation_id, language, now):
+    """start | repeat | cancel | summary for a symptom conversation. Caller owns the transaction."""
+    if verb == "start":
+        state, reply = _start_conversation(conn, language, now)
+        return _conversation_payload(state, reply, language)
+    if verb in ("repeat", "cancel"):
+        state = _active_or_error(conn, conversation_id)
+        reply = (conv.repeat if verb == "repeat" else conv.cancel)(state, language, PATIENT, now)
+        _save_conversation(conn, state)
+        return _conversation_payload(state, reply, language)
+    state = _load_conversation(conn, conversation_id)
+    if not state:
+        raise HTTPException(404, "Conversation not found")
+    if state["status"] == "cancelled" or not state["symptom"] and not state["safetyFlags"]:
+        raise HTTPException(409, "Nothing to summarise for this conversation")
+    summary = _save_summary(conn, state, language, now)
+    lang = conv._lang(language)
+    text = conv.msg("summary_saved_inline", lang, PATIENT)
+    if state["status"] == "active":
+        # Saving mid-conversation must not skip the pending question.
+        text += " " + conv.current_question(state, lang, PATIENT)
+    conv._add_turn(state, "aara", text, now, conv.STAGE_QUESTION_TYPE.get(state["stage"]) if state["status"] == "active" else None)
+    _save_conversation(conn, state)
+    reply = conv.Reply(text, text, conv.STAGE_QUESTION_TYPE.get(state["stage"]) if state["status"] == "active" else None,
+                       state["safetyLevel"], state["status"] == "active", event="summary_saved")
+    return _conversation_payload(state, reply, language, summary=summary)
+
+
+def _control_endpoint(verb, conversation_id, language):
     now = datetime.now(TZ)
     with db() as conn:
         conn.execute("BEGIN IMMEDIATE")
-        state = _active_or_error(conn, conversation_id)
-        reply = conv.repeat(state, payload.language, PATIENT, now)
-        _save_conversation(conn, state)
+        result = _symptom_control(conn, verb, conversation_id, language, now)
         conn.commit()
-    return _conversation_payload(state, reply, payload.language)
+    return result
+
+
+@app.post("/api/conversations/{conversation_id}/repeat")
+def repeat_question(conversation_id: str, payload: ConversationControl):
+    return _control_endpoint("repeat", conversation_id, payload.language)
 
 
 @app.post("/api/conversations/{conversation_id}/cancel")
 def cancel_conversation(conversation_id: str, payload: ConversationControl):
-    now = datetime.now(TZ)
-    with db() as conn:
-        conn.execute("BEGIN IMMEDIATE")
-        state = _active_or_error(conn, conversation_id)
-        reply = conv.cancel(state, payload.language, PATIENT, now)
-        _save_conversation(conn, state)
-        conn.commit()
-    return _conversation_payload(state, reply, payload.language)
+    return _control_endpoint("cancel", conversation_id, payload.language)
 
 
 @app.post("/api/conversations/{conversation_id}/summary")
 def save_summary(conversation_id: str, payload: ConversationControl):
+    return _control_endpoint("summary", conversation_id, payload.language)
+
+
+# --------------------------------------------------------------------------
+# Ask Aara chat: orchestrated, structured, session memory (see orchestrator.py)
+# --------------------------------------------------------------------------
+
+def _chat_symptom_control(conn, verb, conversation_id, language, now):
+    try:
+        return _symptom_control(conn, verb, conversation_id, language, now)
+    except HTTPException:
+        lang = conv._lang(language)
+        text = orch.TEXT["symptom_none"][lang]
+        return {"intent": "symptom_check", "reply": text, "speech": text, "safetyLevel": "normal"}
+
+
+def _orchestrator():
+    return orch.Orchestrator(orch.Deps(
+        patient=PATIENT, legacy_ask=_ask_core, symptom_control=_chat_symptom_control,
+        medication_detail=lambda med, lang, confirmed_at: medication_detail_response(med, lang, confirmed_at),
+        time_display=lambda clock, lang: _time_for(clock, lang, False), load_profile=_load_profile,
+        provider_factory=lambda: aip.AIProviderFactory.create(hosted=hosting.is_hosted_demo())))
+
+
+@app.post("/api/chat", response_model=orch.ChatResponse)
+def chat(payload: orch.ChatRequest):
+    """Structured Ask Aara endpoint. /api/ask remains available unchanged for existing consumers."""
     now = datetime.now(TZ)
     with db() as conn:
         conn.execute("BEGIN IMMEDIATE")
-        state = _load_conversation(conn, conversation_id)
-        if not state:
-            raise HTTPException(404, "Conversation not found")
-        if state["status"] == "cancelled" or not state["symptom"] and not state["safetyFlags"]:
-            raise HTTPException(409, "Nothing to summarise for this conversation")
-        summary = _save_summary(conn, state, payload.language, now)
-        lang = conv._lang(payload.language)
-        text = conv.msg("summary_saved_inline", lang, PATIENT)
-        if state["status"] == "active":
-            # Saving mid-conversation must not skip the pending question.
-            text += " " + conv.current_question(state, lang, PATIENT)
-        conv._add_turn(state, "aara", text, now, conv.STAGE_QUESTION_TYPE.get(state["stage"]) if state["status"] == "active" else None)
-        _save_conversation(conn, state)
+        _active_meds(conn)
+        response = _orchestrator().handle(conn, payload, now)
         conn.commit()
-    reply = conv.Reply(text, text, conv.STAGE_QUESTION_TYPE.get(state["stage"]) if state["status"] == "active" else None,
-                       state["safetyLevel"], state["status"] == "active", event="summary_saved")
-    return _conversation_payload(state, reply, payload.language, summary=summary)
+    return response
+
+
+@app.get("/api/chat/{conversation_id}")
+def chat_session(conversation_id: str):
+    """Bounded transcript for restoring the Ask Aara panel after a refresh (this visitor's session only)."""
+    with db() as conn:
+        state = mem.get(conn, conversation_id, datetime.now(TZ))
+    if state is None:
+        raise HTTPException(404, "Conversation not found")
+    return {"conversation_id": conversation_id, "language": state["language"], "turns": state["turns"],
+            "pendingConfirmation": bool(state.get("pending") and state["pending"].get("kind") == "confirm_action"),
+            "symptomConversationId": state.get("symptomConversationId")}
+
+
+@app.post("/api/chat/{conversation_id}/reset")
+def chat_reset(conversation_id: str):
+    """Forget this chat session's memory. Patient records are unchanged."""
+    with db() as conn:
+        removed = mem.reset(conn, conversation_id)
+        conn.commit()
+    return {"status": "reset", "removed": removed}
 
 
 @app.get("/api/symptom-summaries")

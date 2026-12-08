@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import './style.css';
-import { speakAll, speechTextFor, type UtteranceLike } from './speech';
+import { speakAll, type UtteranceLike } from './speech';
 import { deploymentInfo, optionalFeatureNotes } from './features';
 import { classifySpeechError, isSilentSpeechError, speechDiagnostic, speechEnvironment } from './speechErrors';
 import { ProfileScreen } from './ProfileScreen';
@@ -9,7 +9,8 @@ import { PrescriptionScreen } from './PrescriptionScreen';
 import { medSourceLabel, rxStrings } from './rxUi';
 import { formatIsoDate, localized, profileStrings, type Item, type ProfileResponse } from './profileUi';
 import { LANGUAGES, instructionFor, patientName, readStoredLanguage, resolveLanguage, storeLanguage, strings, type Lang } from './i18n';
-import { answerLabel, applyAnswer, askBody, emptyView, isActive, restoreView, type Answer, type Conversation, type View } from './conversationUi';
+import { ChatPanel } from './ChatPanel';
+import { applyResponse, chatBody, chatStrings, emptyChat, failRequest, readChatId, restoreChat, retryRequest, startRequest, storeChatId, symptomActive, type ChatBody, type ChatResponse, type ChatState } from './chatUi';
 
 type Medicine = { id:string; name:string; strength:string; time:string; instruction:string; instruction_ta?:string; instruction_hi?:string; verified:boolean; verification?:string; confirmed_at:string|null };
 type MedicinesResponse = { patient:{ name:string; name_ta?:string; name_hi?:string; age:number; language:string }; medications:Medicine[]; date:string };
@@ -40,13 +41,12 @@ function App(){
  const [speaking,setSpeaking]=useState(false);
  // Hold utterances until they finish so the browser cannot garbage-collect them mid-speech.
  const utterancesRef=useRef<UtteranceLike[]>([]);
- // Conversation state lives in SQLite on the backend; the browser only mirrors the latest copy.
- const [view,setView]=useState<View>(emptyView);
- const {conversation,summary,standalone:answer}=view;
- // Read the latest conversation from a ref so voice callbacks created in an earlier render never send a stale id.
- const conversationRef=useRef<Conversation|null>(null);
- conversationRef.current=conversation;
- const chatEndRef=useRef<HTMLDivElement|null>(null);
+ // Ask Aara: the transcript mirrors the server's bounded session memory (SQLite), restored after a refresh.
+ const [chat,setChat]=useState<ChatState>(emptyChat);
+ // Read the latest chat state from a ref so voice callbacks created in an earlier render never send a stale session id.
+ const chatRef=useRef<ChatState>(emptyChat);
+ chatRef.current=chat;
+ const cs=chatStrings(language);
  // Feature-level status from the backend (only configured/not-configured flags and messages; never key values).
  const [optionalNotes,setOptionalNotes]=useState<string[]>([]);
  // Hosted public demo (e.g. Vercel): per-visitor temporary data and no uploads; reported by the server.
@@ -60,16 +60,12 @@ function App(){
   refresh().catch(e=>setError(String(e)));
   fetch('/api/profile').then(r=>r.ok?r.json():null).then((d:ProfileResponse|null)=>{if(d)setNextAppointment(d.nextAppointment);}).catch(()=>{});
   fetch('/api/features').then(r=>r.ok?r.json():null).then(d=>{setOptionalNotes(optionalFeatureNotes(d));setDeployment(deploymentInfo(d));}).catch(()=>{});
-  // Restore an in-progress symptom conversation after a page reload.
-  fetch('/api/conversations/active').then(r=>r.ok?r.json():null).then(d=>setView(v=>restoreView(v,d))).catch(()=>{});
+  // Restore this tab's Ask Aara conversation (and any symptom check in it) after a page reload.
+  const saved=readChatId();
+  if(saved)fetch(`/api/chat/${saved}`).then(r=>r.ok?r.json():null).then(d=>{if(d){const restored=restoreChat(d);chatRef.current=restored;setChat(restored);}else storeChatId(null);}).catch(()=>{});
   return ()=>window.speechSynthesis?.cancel();
  },[]);
- useEffect(()=>{chatEndRef.current?.scrollIntoView?.({behavior:'smooth',block:'nearest'});},[conversation?.turns.length]);
- const post=async(url:string,body:unknown):Promise<Answer>=>{
-  const r=await fetch(url,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
-  if(!r.ok){const detail=await r.json().catch(()=>null);throw Error(detail?.detail||'Assistant request failed');}
-  return r.json();
- };
+
  const stopSpeaking=()=>{window.speechSynthesis?.cancel();utterancesRef.current=[];setSpeaking(false);};
  // Speak the complete answer, always in the language the answer was given in.
  const speak=async(text:string,lang:string)=>{
@@ -84,33 +80,38 @@ function App(){
    onDone:()=>{utterancesRef.current=[];setSpeaking(false);},
   });
  };
- // Apply any assistant response and speak Aara's turn in the selected language.
- const handle=(data:Answer)=>{
-  // Update the ref immediately so the very next voice answer carries the new conversation id,
-  // and use a functional update so a stale render's state can never overwrite the conversation.
-  if(data.conversationId&&data.conversation)conversationRef.current=data.conversation;
-  setView(v=>applyAnswer(v,data));
-  void speak(speechTextFor(data),data.language||language);
- };
- const run=async(fn:()=>Promise<Answer>)=>{
+ // Send one Ask Aara turn (a message or an allowlisted action). Typing always works, even if voice fails.
+ const send=async(body:ChatBody,started=false)=>{
   setError('');setBusy(true);
-  try{handle(await fn());}catch(e){setError(String(e));}finally{setBusy(false);}
+  if(!started)setChat(c=>{const next=startRequest(c,body);chatRef.current=next;return next;});
+  try{
+   const r=await fetch('/api/chat',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+   if(!r.ok)throw Error(String(r.status));
+   const data:ChatResponse=await r.json();
+   storeChatId(data.conversation_id);
+   setChat(c=>{const next=applyResponse(c,data,body.action);chatRef.current=next;return next;});
+   if(data.response_type!=='error')void speak(data.speech||data.answer,data.language||language);
+  }catch{setChat(c=>{const next=failRequest(c,body,'');chatRef.current=next;return next;});}
+  finally{setBusy(false);}
  };
  const ask=async(value=question)=>{
   if(!value.trim())return;
   setQuestion('');
-  await run(()=>post('/api/ask',askBody(value,language,conversationRef.current)));
+  await send(chatBody(chatRef.current.conversationId,language,value.trim()));
  };
- const startSymptomCheck=()=>{void run(()=>post('/api/conversations',{language}));};
- const repeatQuestion=()=>conversation&&void run(()=>post(`/api/conversations/${conversation.id}/repeat`,{language}));
- const cancelConversation=()=>conversation&&void run(()=>post(`/api/conversations/${conversation.id}/cancel`,{language}));
- const saveSummary=()=>conversation&&void run(()=>post(`/api/conversations/${conversation.id}/summary`,{language}));
- const resetDemo=async()=>{
+ const chatAction=(action:string,actionId?:string)=>void send(chatBody(chatRef.current.conversationId,language,undefined,action,actionId));
+ const retry=(id:string)=>{const {state,body}=retryRequest(chatRef.current,id);if(!body)return;chatRef.current=state;setChat(state);void send({...body,conversation_id:chatRef.current.conversationId},true);};
+ // New conversation: end any symptom check in progress, then forget this session's memory. Patient records are unchanged.
+ const newConversation=async()=>{
   stopSpeaking();setError('');
-  try{const r=await fetch('/api/demo/reset-conversations',{method:'POST'});if(!r.ok)throw Error('Could not reset demo');conversationRef.current=null;setView(emptyView);}
-  catch(e){setError(String(e));}
+  const id=chatRef.current.conversationId;
+  try{
+   if(id&&symptomActive(chatRef.current))await fetch('/api/chat',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(chatBody(id,language,undefined,'cancel_symptom_check'))});
+   if(id)await fetch(`/api/chat/${id}/reset`,{method:'POST'});
+  }catch{/* nothing to reset if the server is unreachable */}
+  storeChatId(null);chatRef.current=emptyChat;setChat(emptyChat);
  };
- const active=isActive(conversation);
+ const active=symptomActive(chat);
  // Switching language keeps the patient record, schedule and conversation; it only changes how Aara listens and speaks.
  const changeLanguage=async(lang:Lang)=>{
   if(lang===language)return;
@@ -159,25 +160,19 @@ function App(){
     <p className="hint">{listening?t.listening:active?t.waiting:t.tryHint}</p>
     <form onSubmit={e=>{e.preventDefault();void ask();}}><input ref={questionInputRef} value={question} onChange={e=>setQuestion(e.target.value)} placeholder={active?t.placeholderAnswer:t.placeholderQuestion} aria-label={t.placeholderQuestion}/><button disabled={busy||!question.trim()} type="submit">{busy?t.thinking:active?t.answer:t.ask}</button></form>
     <div className="convControls">
-     {!active&&<button onClick={startSymptomCheck} disabled={busy}>{t.startSymptom}</button>}
-     {active&&<button onClick={repeatQuestion} disabled={busy}>{t.repeatQuestion}</button>}
-     {active&&<button onClick={cancelConversation} disabled={busy}>{t.cancel}</button>}
-     {conversation&&conversation.status!=='cancelled'&&(conversation.symptom||conversation.safetyFlags.length>0)&&<button onClick={saveSummary} disabled={busy}>{conversation.summarySaved?t.updateSummary:t.saveSummary}</button>}
-     {conversation&&<button className="ghost" onClick={()=>void resetDemo()} disabled={busy}>{t.resetDemo}</button>}
+     {!active&&<button onClick={()=>chatAction('start_symptom_check')} disabled={busy}>{t.startSymptom}</button>}
+     {active&&<button onClick={()=>chatAction('repeat_question')} disabled={busy}>{t.repeatQuestion}</button>}
+     {active&&<button onClick={()=>chatAction('cancel_symptom_check')} disabled={busy}>{t.cancel}</button>}
+     {active&&<button onClick={()=>chatAction('save_symptom_summary')} disabled={busy}>{chat.symptom?.conversation?.summarySaved?t.updateSummary:t.saveSummary}</button>}
+     {chat.messages.length>0&&<button className="ghost" onClick={()=>void newConversation()} disabled={busy}>{cs.newConversation}</button>}
      {speaking&&<button className="ghost" onClick={stopSpeaking}>{t.stopSpeaking}</button>}
     </div>
-    {conversation&&<div className={'chat '+(conversation.status==='escalated'?'urgent':'')} aria-live="polite">
-     <div className="chatHead"><span className="label">{t.symptomCheckLabel}</span><span className={'chip '+conversation.status}>{t.status[conversation.status]}</span></div>
-     {conversation.turns.map((turn,i)=><div key={i} className={'bubble '+turn.role}>
-      <span className="who">{turn.role==='aara'?'Aara':t.you}</span>
-      <p lang={turn.language||language}>{turn.text}</p>
-      {turn.role==='aara'&&<button className="replayTurn" onClick={()=>void speak(speechTextFor({reply:turn.text,speech:turn.speech}),turn.language||language)} aria-label={t.replayMessage}>▶</button>}
-     </div>)}
-     <div ref={chatEndRef}/>
-     <p className="chatNote">{t.chatNote}</p>
-    </div>}
-    {summary&&<div className="summaryCard"><div className="label">{t.savedSummary}</div><pre>{summary.text}</pre></div>}
-    {answer&&!answer.conversationId&&<div className={'response '+(answer.safety==='urgent'?'urgent':'')}><div className="label">{answerLabel(answer,language)}</div><p lang={answer.language||language}>{answer.reply}</p><div className="answerActions"><button onClick={()=>speaking?stopSpeaking():void speak(speechTextFor(answer),answer.language||language)} aria-label={speaking?t.stop:t.replay}>{speaking?t.stop:t.replay}</button><span>{t.verifiedNote}</span></div></div>}
+    <ChatPanel language={language} messages={chat.messages} busy={busy} youLabel={t.you} formatTime={formatTime}
+     onAsk={text=>void ask(text)} onAction={(a,id)=>chatAction(a,id)}
+     onNavigate={target=>{if(target==='today'||target==='prescriptions'||target==='profile')setScreen(target);}}
+     onConfirmDose={id=>{if(record?.medications.some(m=>m.id===id&&!m.confirmed_at))setConfirmation(id);}}
+     onRetry={retry} onReplay={(text,lang)=>void speak(text,lang)}/>
+    {active&&<p className="chatNote">{t.chatNote}</p>}
   </section>
   {error&&<div className="error" role="alert">{error}</div>}
   <section><div className="sectionTitle"><h2>{t.scheduleTitle}</h2><span>{t.verifiedSample}</span></div>
