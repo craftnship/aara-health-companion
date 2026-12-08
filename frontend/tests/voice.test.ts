@@ -283,6 +283,8 @@ test('local command phrases (English, Tamil, Hindi) and their limits', () => {
     // Not commands: these go to the conversation API.
     ['मेरी दवा बंद करो', null], ['Stop my Metformin', null], ['Prepare a summary for my doctor', null], ['Read my doctor summary', null],
     ['prescription எப்போ மாற்றப்பட்டது?', null], ["Show me today's medicines", null], ['When should I take Metformin?', null],
+    // Negations are never commands (closure review).
+    ["Don't stop listening", null], ['do not stop', null], ['मत रुको', null], ['बस मत करो', null], ['நிறுத்தாதே', null], ['போதும் இல்லை', null],
   ];
   for (const [text, want] of cases) assert.deepEqual(localCommand(text), want, text);
 });

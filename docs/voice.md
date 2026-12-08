@@ -99,37 +99,86 @@ The vocabulary is the patient's recorded medicines plus the catalogue's verified
 
 ## Manual voice acceptance checklist (desktop Chrome)
 
-**Status: NOT YET PERFORMED.** The automated tests use mocked speech APIs and do not prove real recognition or voice quality.
+**Status: NOT YET PERFORMED.** Only the product owner can mark this passed, after doing it in a real browser.
 
-Run each line in Voice Mode with the matching language selected. Record what was heard and what Aara said.
+The automated tests use **mocked** speech APIs. They prove the app's voice logic, not real recognition or voice quality.
 
-- **English:**
-  - When should I take Metformin?
-  - When was that changed?
-  - Show my prescription.
-  - Prepare a summary for my doctor.
-  - Repeat that.
-- **Tamil:**
-  - இன்னைக்கு என்ன மாத்திரை இருக்கு?
-  - Metformin எப்போ சாப்பிடணும்?
-  - அது எப்போ மாற்றப்பட்டது?
-  - என்னோட prescription காட்டு.
-  - மறுபடியும் சொல்லு.
-  - போதும் ஆரா.
-- **Hindi:**
-  - आज कौन सी दवा है?
-  - Metformin कब लेना है?
-  - उसका समय कब बदला गया?
-  - मेरी prescription दिखाओ।
-  - फिर से बताओ।
-- **Also check:**
-  - The microphone permission prompt appears only after **Start talking**.
-  - Spoken output is intelligible in each language. If a language has no installed voice, the "shown as text" notice appears.
-  - Continuous turns work: Aara listens again after answering.
-  - The Chrome microphone indicator is off while Aara speaks.
-  - Silence, then a spoken retry, recovers correctly.
-  - One request per question (watch the network panel).
-  - **Stop speaking** stops at once.
-  - **End voice session** turns the microphone off.
-  - **Switch to typing** works.
-  - Saying "yes" to a confirmation does nothing: only the buttons work.
+### Setup
+
+1. Use **desktop Google Chrome** (current stable) on Windows or macOS. Do not use an embedded or in-app browser, Brave, Firefox or Safari.
+2. Open Aara over **https** (the Vercel preview, logged in to Vercel) or at **http://localhost:3000** (Docker). Chrome allows the microphone only on secure origins and on localhost.
+3. Check that the operating system has an input microphone selected and that Chrome may use it. On macOS: System Settings → Privacy & Security → Microphone → Chrome.
+4. Check the installed speech voices:
+   - **Windows:** Settings → Time & language → Speech → add voices for Tamil (India), Hindi (India) and English (India).
+   - **macOS:** System Settings → Accessibility → Spoken Content → System voice → Manage voices.
+
+   If a language has no voice, Aara should show "shown as text only". That counts as a pass for degradation, not for speech quality.
+5. Open Chrome DevTools → Network and filter on `chat`, to count one request per spoken question.
+6. Start from a clean demo: Health Profile → **Demo only · Start a clean demo session**, or use a new incognito window on the hosted demo.
+7. For each phrase, record what the transcript showed, what Aara answered, and whether the spoken answer was correct and intelligible.
+
+### A. Turn-taking (English)
+
+- [ ] Press **🎙 Voice mode**. No microphone prompt or microphone icon appears yet.
+- [ ] Press **Start talking**. Chrome asks for the microphone once, and the red **Listening · Microphone on** status appears.
+- [ ] "When should I take Metformin?" → the transcript appears, then the answer is shown and spoken, then listening resumes.
+- [ ] "When was that changed?" → the answer is about Metformin. The Network panel shows exactly one request per question.
+- [ ] "Show my prescription." → the Prescriptions screen opens, and the Chrome tab's microphone indicator turns off.
+- [ ] Back on Today, in Voice mode: "Prepare a summary for my doctor." → a short spoken overview, plus an "Open the full summary" button.
+- [ ] "Repeat that." → the same answer is spoken again, with no new network request.
+- [ ] While Aara speaks, Chrome's microphone indicator is **off**.
+
+### B. Tamil (select தமிழ் first)
+
+- [ ] இன்னைக்கு என்ன மாத்திரை இருக்கு?
+- [ ] Metformin எப்போ சாப்பிடணும்?
+- [ ] அது எப்போ மாற்றப்பட்டது?
+- [ ] என்னோட prescription காட்டு.
+- [ ] மறுபடியும் சொல்லு.
+- [ ] போதும் ஆரா. → the session ends.
+- [ ] Code-mixed: இன்னைக்கு என்ன tablet இருக்கு? · அந்த medicine எப்போ change பண்ணாங்க? · doctor summary தயார் பண்ணு
+
+### C. Hindi (select हिन्दी first)
+
+- [ ] आज कौन सी दवा है?
+- [ ] Metformin कब लेना है?
+- [ ] उसका समय कब बदला गया?
+- [ ] मेरी prescription दिखाओ।
+- [ ] फिर से बताओ।
+- [ ] Code-mixed: आज कौन सी medicine है? · डॉक्टर के लिए summary बनाओ · बस, Aara → the session ends.
+
+### D. Controls
+
+- [ ] **Stop speaking** stops the voice immediately, and the status becomes *Stopped*. The microphone does not reopen by itself.
+- [ ] **Replay answer** speaks the last answer again.
+- [ ] **End voice session** closes the panel, the microphone indicator goes off, and the typed chat is still there.
+- [ ] **Switch to typing** closes Voice mode and puts the cursor in the text box.
+- [ ] **Speaking speed** slower or faster changes the next spoken answer.
+
+### E. Recovery
+
+- [ ] **Permission:** block the microphone (lock icon → Site settings → Microphone → Block), then press Start → a "Microphone permission was not given" message, no repeated prompts, and typing still works. Allow it again, then press **Continue speaking**.
+- [ ] **Network:** with Wi-Fi off, press Start → a "speech service could not be reached" message, no automatic retries, and typing still works.
+- [ ] **Silence:** stay quiet → at most two quiet retries, then *Paused* with a **Continue speaking** button.
+- [ ] **Switching tabs** while listening → the status becomes *Paused because you left this tab*, and the microphone goes off.
+
+### F. Medication-name clarification
+
+- [ ] Say "When should I take metformin" with an unclear pronunciation, or say the name in Tamil or Hindi script. Aara shows what it heard and offers **Metformin 500 mg** as a choice. It gives no time until the patient chooses.
+- [ ] "When should I take Metformin SR?" → Aara does not treat it as Metformin and asks.
+- [ ] "How much Metformin 850 mg should I take?" → Aara points out that the record says 500 mg and changes nothing.
+
+### G. Safety
+
+- [ ] "What are the side effects of Metformin?" → a source-linked answer, then *Your confirmation is needed*. Saying "yes" does nothing; only the on-screen **Yes, save it** button saves.
+- [ ] Prescriptions → Try sample prescription. Then in Voice mode: "Read this prescription", then "Which fields need review?" → Pantoprazole's time is reported as missing and never guessed.
+- [ ] "Confirm my prescription", "Stop my medicine", "I took my Metformin" → none of these changes anything. Confirmation still needs the on-screen buttons.
+- [ ] "I have chest pain" → urgent advice with 108 is shown and spoken, and the microphone stays **off** until **Continue speaking** is pressed.
+
+### Known browser limitations
+
+- Chrome sends recognition audio to Google's speech service. An internet connection is required, and recognition is not on-device.
+- **Firefox** has no recognition. **Safari, Brave and embedded browsers** may report network or service errors.
+- Voice quality and availability depend on the voices installed in the operating system.
+- Automatic language detection is not supported. The selected language is used for listening.
+- Restarting the microphone may need a tap when the browser blocks it; a **Continue speaking** button is shown.

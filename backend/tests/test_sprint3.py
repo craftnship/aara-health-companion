@@ -348,3 +348,31 @@ def test_voice_requests_never_reach_the_external_provider(client, monkeypatch):
                     ("en-IN", "When should I take Metformin SR?")):
         assert chat(client, q, lang)["provider_used"] == "local"
     assert calls == []
+
+
+# --------------------------------------------------------------------------
+# Closure review: negation preservation (English, Tamil, Hindi)
+# --------------------------------------------------------------------------
+
+@pytest.mark.parametrize("lang,negated,affirmed", [
+    ("en-IN", "I don't have chest pain", "I have chest pain"),
+    ("ta-IN", "நெஞ்சு வலி இல்லை", "நெஞ்சு வலிக்குது"),
+    ("hi-IN", "सीने में दर्द नहीं है", "सीने में दर्द हो रहा है"),
+])
+def test_negated_warning_signs_are_not_escalated_and_never_reassured(client, lang, negated, affirmed):
+    n = chat(client, negated, lang)
+    assert n["response_type"] != "urgent" and n["safety_level"] != "urgent"
+    assert not re.search(r"\b(?:safe|nothing to worry|no emergency|not serious|harmless)\b", n["answer"], re.I), n["answer"]
+    a = chat(client, affirmed, lang)
+    assert a["response_type"] == "urgent" and "108" in a["answer"]
+
+
+@pytest.mark.parametrize("lang,phrase", [
+    ("en-IN", "I didn't take my Metformin"), ("ta-IN", "நான் Metformin சாப்பிடலை"), ("hi-IN", "मैंने Metformin नहीं ली"),
+    ("en-IN", "Don't change my Metformin"), ("hi-IN", "Metformin बंद मत करो"), ("ta-IN", "Metformin நிறுத்த வேண்டாம்"),
+])
+def test_negated_medication_statements_change_nothing(client, lang, phrase):
+    before = meds(client)
+    r = chat(client, phrase, lang)
+    assert meds(client) == before and all(m["confirmed_at"] is None for m in meds(client).values())
+    assert not [a for a in r["suggested_actions"] if a["type"] == "record_concern" and r["response_type"] != "confirmation"]

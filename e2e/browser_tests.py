@@ -441,6 +441,7 @@ def voice(run: Run, browser, base: str):
         js("window.__speech.error('network')")
         expect(status).to_contain_text("Voice problem")
         expect(page.get_by_text("speech service could not be reached")).to_be_visible()
+        expect(page.get_by_role("textbox", name=re.compile("type your question", re.I)).first).to_be_editable()   # typing still works
         page.wait_for_timeout(300)
         assert js("window.__speech.starts") == starts, "no automatic restart after a network error"
         page.get_by_role("button", name="Continue speaking").click()
