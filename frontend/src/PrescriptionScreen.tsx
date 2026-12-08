@@ -150,7 +150,7 @@ export function PrescriptionScreen({ language, onScheduleChanged, onOpenToday, u
     {plan.rejected.length > 0 && <p className="muted">{s.rejectedLines}: {plan.rejected.map(r => r.name ?? '—').join(', ')}</p>}
     <div className="editActions">
       <button className="primary" disabled={!plan.canActivate || busy} onClick={() => { setAck(false); setClinicianAck(false); setDialog('activate'); }}>{s.activate}</button>
-      <button className="ghost" disabled={busy} onClick={() => setDialog('reject')}>{s.rejectRx}</button>
+      <button className="danger" disabled={busy} onClick={() => setDialog('reject')}>{s.rejectRx}</button>
     </div>
   </section>;
 
@@ -214,7 +214,7 @@ export function PrescriptionScreen({ language, onScheduleChanged, onOpenToday, u
           {(item.flags ?? []).filter(f => !(item.openFlags ?? []).includes(f) && f === 'no_explicit_time').map(f => <p key={f} className="muted"><small>{r2.flags[f]}</small></p>)}
           {rx.status === 'draft' && <div className="editActions">
             {item.decision !== 'accepted' && <button className="primary" disabled={busy} onClick={() => void decide(item, 'accepted')} aria-label={`${s.accept}: ${item.name ?? ''}`}>{s.accept}</button>}
-            {item.decision !== 'rejected' && <button disabled={busy} onClick={() => void decide(item, 'rejected')} aria-label={`${s.reject}: ${item.name ?? ''}`}>{s.reject}</button>}
+            {item.decision !== 'rejected' && <button className="danger" disabled={busy} onClick={() => void decide(item, 'rejected')} aria-label={`${s.reject}: ${item.name ?? ''}`}>{s.reject}</button>}
             {item.decision !== 'pending' && <button className="ghost" disabled={busy} onClick={() => void decide(item, 'pending')}>{s.undo}</button>}
             <button className="ghost" disabled={busy} onClick={() => startEdit(item)} aria-label={`${s.edit}: ${item.name ?? ''}`}>{s.edit}</button></div>}</>}
       </li>)}</ul>

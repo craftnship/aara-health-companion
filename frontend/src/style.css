@@ -993,3 +993,27 @@ img,video,iframe{max-width:100%}
 
 /* Language buttons wrap on narrow screens (320px, large text). */
 .language{flex-wrap:wrap}
+
+/* ---------------------------------------------------------------------------
+   Sprint 4 closure: consistent secondary and destructive buttons on older screens
+   (Records, summary, Care Circle). Visual only; behaviour and confirmations unchanged.
+--------------------------------------------------------------------------- */
+main button:not([class]),
+main button.ghost:not(.small):not(.smallButton):not(.demoOnly):not(.linkButton){
+  display:inline-flex;align-items:center;justify-content:center;gap:6px;min-height:var(--touch);
+  padding:10px 18px;border-radius:var(--radius-md);border:2px solid var(--teal-600);background:var(--surface);
+  color:var(--teal-700);font-weight:700;line-height:1.25;text-align:center;cursor:pointer}
+main button:not([class]):hover:not(:disabled),
+main button.ghost:not(.small):not(.smallButton):not(.demoOnly):not(.linkButton):hover:not(:disabled){background:var(--teal-50)}
+/* Destructive / consequential: clearly different (red outline + text), never the primary filled style. */
+main button.danger{display:inline-flex;align-items:center;justify-content:center;min-height:var(--touch);padding:10px 18px;
+  border-radius:var(--radius-md);border:2px solid var(--danger-ink);background:var(--surface);color:var(--danger-ink);font-weight:700;cursor:pointer}
+main button.danger:hover:not(:disabled){background:var(--danger-bg)}
+/* Per-line actions on the prescription review sit side by side instead of stretching full width. */
+.rxItem .editActions{display:flex;flex-wrap:wrap;gap:var(--space-2)}
+.rxItem .editActions .primary{width:auto;min-height:var(--touch);padding:10px 22px;font-size:1rem;border-radius:var(--radius-md)}
+.editActions{flex-wrap:wrap}
+/* Label/value lists stack on narrow screens so long values (dates, names, document links) never overflow. */
+.facts>dt,.facts>dd{min-width:0}
+@media (max-width:560px){.facts{grid-template-columns:minmax(0,1fr)}.facts>dd{margin-left:0;margin-bottom:var(--space-2)}}
+@media (max-width:760px){html.text-large .facts{grid-template-columns:minmax(0,1fr)}html.text-large .facts>dd{margin-left:0;margin-bottom:var(--space-2)}}

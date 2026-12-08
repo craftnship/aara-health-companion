@@ -723,6 +723,13 @@ def sprint4(run: Run, browser, base: str):
                         foot = page.locator("footer").bounding_box()
                         assert abs(bar["y"] + bar["height"] - h) <= 1, "mobile navigation is fixed to the bottom"
                         assert foot["y"] + foot["height"] <= bar["y"] + 1, f"footer hidden beneath navigation on {label} at {w}px"
+            # The prescription detail view (long dates, names and document links) also fits a small phone.
+            page.set_viewport_size({"width": 320, "height": 640})
+            nav(page, "Records")
+            if page.locator(".rxItem").count() == 0:
+                page.get_by_role("button", name="Try sample prescription").click()
+            expect(page.locator(".rxItem").first).to_be_visible()
+            assert overflow(page) <= 0, f"prescription detail overflows at 320px ({'large' if large else 'standard'})"
             # Voice Mode and the dose dialog stay usable on a small phone.
             page.set_viewport_size({"width": 320, "height": 640})
             nav(page, "Home")
