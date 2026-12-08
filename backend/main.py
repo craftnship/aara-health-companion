@@ -18,8 +18,10 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 import ai_providers as aip
 import chat_memory as mem
+import chronology
 import config
 import conversation as conv
+import documents
 import health_profile as hp
 import hosting
 import orchestrator as orch
@@ -224,6 +226,7 @@ def db():
         rx.create_tables(conn)
         mem.create_table(conn)
         patient_context.create_table(conn)
+        chronology.create_table(conn)
         conn.execute("CREATE TABLE IF NOT EXISTS patient_profile (patient_id TEXT PRIMARY KEY, profile TEXT NOT NULL, updated_at TEXT NOT NULL)")
         conn.execute("CREATE TABLE IF NOT EXISTS patient_preferences (patient_id TEXT PRIMARY KEY, language TEXT NOT NULL, updated_at TEXT NOT NULL)")
         conn.execute("CREATE TABLE IF NOT EXISTS symptom_summaries (id INTEGER PRIMARY KEY AUTOINCREMENT, conversation_id TEXT NOT NULL UNIQUE, patient_id TEXT NOT NULL, summary TEXT NOT NULL, created_at TEXT NOT NULL)")
@@ -431,8 +434,11 @@ def list_prescriptions():
     with db() as conn:
         return {"prescriptions": rx.list_all(conn, PATIENT["id"]), "maxUploadBytes": rx.MAX_UPLOAD_BYTES,
                 "acceptedTypes": ["application/pdf", "image/jpeg", "image/png"],
-                "notice": "Prescriptions are documents only. Aara does not read them automatically; every line must be reviewed "
-                          "and confirmed by the patient, and patient confirmation is not clinician verification."}
+                "extraction": {"pdf": "local text extraction", "images": "no OCR: type the lines in", "maxPages": documents.MAX_PAGES,
+                               "external": False},
+                "notice": "Aara reads text-based PDFs on this device's server only (never sent to an external AI). What it reads is a "
+                          "suggestion: every line must be reviewed and confirmed by the patient, and patient confirmation is not "
+                          "clinician verification."}
 
 
 @app.post("/api/prescriptions/demo")
@@ -447,10 +453,40 @@ def create_demo_prescription():
         return {"created": created, "prescription": rx.detail(conn, rx_id, PATIENT["id"])}
 
 
+def _ingest(data: bytes, ext: str, *, title, kind, display_name, meta=None, store=True):
+    """Shared pipeline for uploads and the bundled sample: validate -> extract locally -> store -> candidate lines."""
+    content_type = rx.STORED_TYPE[ext]
+    try:
+        result = documents.extract(data, content_type)
+    except documents.MalformedDocument:
+        raise HTTPException(422, f"The file could not be read as a {ext.upper()} document")
+    now = datetime.now(TZ)
+    stored = rx.store_file(_upload_dir(), ext, data) if store else None
+    file_meta = {"file_name": display_name, "stored_name": stored, "content_type": content_type, "size_bytes": len(data),
+                 "sha256": hashlib.sha256(data).hexdigest()}
+    meta = meta or rx.RxMeta()
+    try:
+        with db() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            _active_meds(conn)
+            rx_id = rx.create_from_document(conn, PATIENT["id"], now.isoformat(), title=title, kind=kind, file_meta=file_meta, result=result,
+                                            prescribed_date=meta.prescribedDate, clinician_name=meta.clinicianName,
+                                            clinician_registration=meta.clinicianRegistration)
+            conn.commit()
+            return {"prescription": rx.detail(conn, rx_id, PATIENT["id"])}
+    except Exception:
+        if stored:  # never leave an orphaned file behind
+            path = rx.file_path(_upload_dir(), stored)
+            if path:
+                path.unlink(missing_ok=True)
+        raise
+
+
 @app.post("/api/prescriptions/upload")
 async def upload_prescription(request: Request, filename: str, prescribedDate: Optional[str] = None,
                               clinicianName: Optional[str] = None, clinicianRegistration: Optional[str] = None):
-    """Raw-body upload of one PDF/JPG/PNG (max 5 MB). Stored as a document only: no candidate lines are created."""
+    """Raw-body upload of one PDF/JPG/PNG (AARA_MAX_UPLOAD_MB, default 10 MB). PDFs are read locally into candidate lines
+    that the patient must review; images have no OCR. Disabled on the hosted demo."""
     if hosting.is_hosted_demo():
         # Public demo: never store visitor documents in shared or temporary storage.
         raise HTTPException(403, hosting.UPLOADS_DISABLED_MESSAGE)
@@ -459,19 +495,18 @@ async def upload_prescription(request: Request, filename: str, prescribedDate: O
     async for chunk in request.stream():
         data.extend(chunk)
         if len(data) > rx.MAX_UPLOAD_BYTES:
-            raise HTTPException(413, "The file is larger than 5 MB")
+            raise HTTPException(413, f"The file is larger than {rx.MAX_UPLOAD_BYTES // (1024 * 1024)} MB")
     ext = _rx_call(lambda: rx.validate_upload(filename, request.headers.get("content-type", ""), bytes(data)))
-    now = datetime.now(TZ)
-    stored = rx.store_file(_upload_dir(), ext, bytes(data))
-    file_meta = {"file_name": rx.safe_display_name(filename), "stored_name": stored, "content_type": rx.STORED_TYPE[ext],
-                 "size_bytes": len(data), "sha256": hashlib.sha256(data).hexdigest()}
-    with db() as conn:
-        conn.execute("BEGIN IMMEDIATE")
-        rx_id = rx.create(conn, PATIENT["id"], now.isoformat(), title="Uploaded prescription", kind="upload",
-                          prescribed_date=meta.prescribedDate, clinician_name=meta.clinicianName,
-                          clinician_registration=meta.clinicianRegistration, file_meta=file_meta)
-        conn.commit()
-        return {"prescription": rx.detail(conn, rx_id, PATIENT["id"])}
+    return _ingest(bytes(data), ext, title="Uploaded prescription", kind="upload", display_name=rx.safe_display_name(filename), meta=meta)
+
+
+@app.post("/api/prescriptions/sample")
+def sample_prescription():
+    """'Try sample prescription': the bundled SYNTHETIC PDF goes through the same extraction and review pipeline as an
+    upload (no hard-coded results). Allowed on the hosted demo because it is not visitor content; nothing is stored on disk."""
+    data = rx.sample_bytes()
+    rx.validate_upload(rx.SAMPLE_NAME, "application/pdf", data)
+    return _ingest(data, "pdf", title="Synthetic sample prescription (PDF)", kind="sample", display_name=rx.SAMPLE_NAME, store=False)
 
 
 def _validated_meta(date_, name, registration):
@@ -490,13 +525,17 @@ def get_prescription(rx_id: str):
 @app.get("/api/prescriptions/{rx_id}/file")
 def get_prescription_file(rx_id: str):
     with db() as conn:
-        row = conn.execute("SELECT stored_name, content_type, file_name FROM prescriptions WHERE id=? AND patient_id=?",
+        row = conn.execute("SELECT stored_name, content_type, file_name, kind FROM prescriptions WHERE id=? AND patient_id=?",
                            (rx_id, PATIENT["id"])).fetchone()
-    path = rx.file_path(_upload_dir(), row[0]) if row and row[0] else None
-    if not path:
-        raise HTTPException(404, "No document for this prescription")
+    if row and row[3] == "sample":
+        body = rx.sample_bytes()                     # the bundled synthetic document, served from the app itself
+    else:
+        path = rx.file_path(_upload_dir(), row[0]) if row and row[0] else None
+        if not path:
+            raise HTTPException(404, "No document for this prescription")
+        body = path.read_bytes()
     safe_name = re.sub(r"[^A-Za-z0-9._ -]", "_", row[2] or "prescription")
-    return Response(path.read_bytes(), media_type=row[1], headers={
+    return Response(body, media_type=row[1], headers={
         "Content-Disposition": f'inline; filename="{safe_name}"', "X-Content-Type-Options": "nosniff",
         "Content-Security-Policy": "default-src 'none'; img-src 'self'; style-src 'unsafe-inline'; sandbox", "Cache-Control": "no-store"})
 
@@ -558,6 +597,50 @@ def reject_prescription(rx_id: str, payload: Confirmed):
     if not payload.confirm:
         raise HTTPException(400, "Rejecting a prescription needs explicit confirmation")
     return _rx_write(rx_id, lambda conn, ts: rx.reject(conn, rx_id, PATIENT["id"], ts))
+
+
+@app.get("/api/symptoms")
+def symptom_journal():
+    with db() as conn:
+        return {"entries": chronology.entries(conn, PATIENT["id"]), "severities": list(chronology.SEVERITIES),
+                "notice": "Patient-reported. Aara does not interpret symptoms or link them to medicines."}
+
+
+@app.post("/api/symptoms")
+def add_symptom(payload: chronology.SymptomEntry):
+    """Record a patient-reported symptom. Warning signs in the text still trigger the independent emergency advice."""
+    now = datetime.now(TZ)
+    text = " ".join(x for x in (payload.symptom, payload.onsetText, payload.notes) if x)
+    signs, _ = conv.find_warning_signs(text)
+    with db() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        entry_id = chronology.add_entry(conn, PATIENT["id"], payload, now)
+        conn.commit()
+        entry = next(e for e in chronology.entries(conn, PATIENT["id"]) if e["id"] == entry_id)
+    urgent = {"warningSigns": [conv.FLAG_LABELS[f]["en"] for f in signs],
+              "message": f"What you wrote may include a warning sign. If you have it now, call {conv.EMERGENCY_NUMBER} or go to the nearest "
+                         "hospital immediately. Aara is not clinically validated and cannot rule out urgent illness."} if signs else None
+    return {"entry": entry, "urgent": urgent}
+
+
+@app.get("/api/timeline")
+def health_timeline():
+    with db() as conn:
+        _active_meds(conn)
+        return chronology.timeline(conn, PATIENT["id"])
+
+
+@app.get("/api/consultation-summary")
+def consultation_summary():
+    """Clinician-ready handoff assembled from stored records only (no inference, no external services)."""
+    now = datetime.now(TZ)
+    with db() as conn:
+        _active_meds(conn)
+        profile, _ = _load_profile(conn)
+        ctx = patient_context.PatientContextService(conn, PATIENT["id"], _load_profile)
+        summary = chronology.consultation_summary(conn, PATIENT["id"], PATIENT, profile, ctx.concerns(10), now)
+        conn.commit()
+        return summary
 
 
 @app.get("/api/medications/history")
@@ -918,6 +1001,7 @@ def _save_conversation(conn, state):
 def _save_summary(conn, state, language, now):
     summary = conv.build_summary(state, PATIENT, language, now)
     state["summarySaved"] = True
+    chronology.record_from_conversation(conn, state["patientId"], summary, now)
     conn.execute("INSERT INTO symptom_summaries (conversation_id, patient_id, summary, created_at) VALUES (?,?,?,?) "
                  "ON CONFLICT(conversation_id) DO UPDATE SET summary=excluded.summary, created_at=excluded.created_at",
                  (state["id"], state["patientId"], json.dumps(summary, ensure_ascii=False), now.isoformat()))
@@ -1166,6 +1250,32 @@ def symptom_summaries():
     with db() as conn:
         rows = conn.execute("SELECT summary FROM symptom_summaries WHERE patient_id=? ORDER BY created_at DESC", (PATIENT["id"],)).fetchall()
     return {"summaries": [json.loads(r[0]) for r in rows]}
+
+
+@app.post("/api/demo/reset-all")
+def reset_demo_all(payload: Optional[Confirmed] = None):
+    """DEMO ONLY: restore a clean synthetic session for a repeatable demonstration. Restores the baseline schedule and the
+    synthetic profile, and removes prescriptions (and uploaded files), dose confirmations, symptom conversations, summaries,
+    the symptom journal, saved concerns and chat memory. Requires {"confirm": true}."""
+    if not (payload and payload.confirm):
+        raise HTTPException(400, "Demo-only full reset removes all demo records; resend with {\"confirm\": true}")
+    now = datetime.now(TZ)
+    with db() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        files = rx.stored_files(conn, PATIENT["id"])
+        rx.delete_all(conn, PATIENT["id"])
+        schedule.reset_to_baseline(conn, PATIENT["id"], MEDICATIONS, now.isoformat())
+        for table in ("conversations", "symptom_summaries", "symptom_journal", "patient_concerns"):
+            conn.execute(f"DELETE FROM {table} WHERE patient_id=?", (PATIENT["id"],))
+        conn.execute("DELETE FROM confirmations")
+        conn.execute("DELETE FROM chat_sessions")
+        _save_profile(conn, hp.default_profile(), now)
+        conn.commit()
+    for name in files:
+        path = rx.file_path(_upload_dir(), name)
+        if path:
+            path.unlink(missing_ok=True)
+    return {"status": "reset"}
 
 
 @app.post("/api/demo/reset-conversations")

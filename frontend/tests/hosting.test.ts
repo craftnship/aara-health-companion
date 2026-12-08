@@ -1,4 +1,5 @@
 import { test } from 'node:test';
+import { reviewStrings } from '../src/rxReviewUi.ts';
 import assert from 'node:assert/strict';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
@@ -27,14 +28,14 @@ test('public-demo banner warns against real health information in every language
 const render = (uploadsEnabled: boolean, language: 'en-IN' | 'hi-IN' | 'ta-IN' = 'en-IN') =>
   renderToStaticMarkup(createElement(PrescriptionScreen, { language, onScheduleChanged: () => {}, onOpenToday: () => {}, uploadsEnabled }));
 
-test('the upload form is not offered on the public demo; the synthetic demo still is', () => {
+test('the upload form is not offered on the public demo; the synthetic sample still is', () => {
   for (const lang of ['en-IN', 'hi-IN', 'ta-IN'] as const) {
     const s = rxStrings(lang);
     const hosted = render(false, lang);
     assert.ok(!hosted.includes('type="file"'), `${lang}: no file picker`);
     assert.ok(!hosted.includes(s.uploadTitle), `${lang}: no upload heading`);
     assert.ok(hosted.includes(s.uploadsDisabled), `${lang}: explains why`);
-    assert.ok(hosted.includes(s.loadDemo), `${lang}: synthetic demo remains available`);
+    assert.ok(hosted.includes(reviewStrings(lang).trySample), `${lang}: the synthetic sample prescription remains available`);
   }
   const local = render(true);
   assert.ok(local.includes('type="file"') && local.includes(rxStrings('en-IN').uploadTitle), 'Docker/local keeps uploads');

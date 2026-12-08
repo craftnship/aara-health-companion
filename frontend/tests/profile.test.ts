@@ -4,7 +4,6 @@ import {
   ABOUT_FIELDS, ALLERGY_FIELDS, LIST_FIELDS, PROFILE_STRINGS, allergiesPayload, emptyForm, fromForm, localized, missingRequired,
   optionLabel, profileStrings, toForm,
 } from '../src/profileUi.ts';
-import { answerLabel } from '../src/conversationUi.ts';
 
 const DEVANAGARI = /[ऀ-ॿ]/;
 const TAMIL = /[஀-௿]/;
@@ -73,14 +72,9 @@ test('recorded translations are shown per language, otherwise the value as recor
   assert.equal(localized({ purpose: null }, 'purpose', 'en-IN'), null, 'missing stays missing (shown as "not recorded")');
 });
 
-test('option labels and profile answer label are localised', () => {
+test('option labels are localised', () => {
   assert.equal(optionLabel(profileStrings('hi-IN'), 'hospitalization'), 'अस्पताल में भर्ती');
   assert.equal(optionLabel(profileStrings('en-IN'), 'something-new'), 'something-new');
-  const base = { conversationId: null, safety: 'normal', safetyLevel: 'normal' };
-  assert.equal(answerLabel({ ...base, intent: 'profile_appointments' }, 'en-IN'), 'Aara · Health record');
-  assert.equal(answerLabel({ ...base, intent: 'profile_conditions' }, 'hi-IN'), 'आरा · स्वास्थ्य रिकॉर्ड');
-  assert.equal(answerLabel({ ...base, intent: 'profile_conditions', conversationId: 'c1' }, 'en-IN'), 'Aara · Health conversation',
-    'inside an active conversation the label stays the conversation one');
 });
 
 test('demo-only reset is labelled and its confirmation explains what is replaced and what is kept', () => {

@@ -104,3 +104,11 @@ test('long multi-sentence symptom guidance is spoken completely, ending with the
   assert.deepEqual(words(f.spoken.map(u => u.text).join(' ')), words(guidance));
   assert.ok(f.spoken.at(-1)!.text.endsWith('சேமிக்கட்டுமா?'));
 });
+
+test('chat replay speaks the stored speech-optimised Tamil text (migrated from the removed conversationUi tests)', () => {
+  const text = 'வணக்கம் மீனாட்சி அம்மா! ... Metformin 500 mg. அதை மதியம் 1 மணிக்கு (13:00) எடுத்துக்கொள்ள வேண்டும்.';
+  const speech = 'வணக்கம் மீனாட்சி அம்மா! ... Metformin 500 மில்லிகிராம். அதை மதியம் ஒரு மணிக்கு எடுத்துக்கொள்ள வேண்டும்.';
+  const spoken = speechTextFor({ reply: text, speech });
+  assert.ok(spoken.includes('மதியம் ஒரு மணிக்கு') && !/\d{1,2}:\d{2}/.test(spoken));
+  assert.ok(spoken.includes('Metformin 500'));
+});

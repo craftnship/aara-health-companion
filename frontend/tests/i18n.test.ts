@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { DEFAULT_LANG, LANGUAGES, STORAGE_KEY, STRINGS, instructionFor, isLang, patientName, readStoredLanguage, resolveLanguage, storeLanguage, strings } from '../src/i18n.ts';
-import { answerLabel, askBody, type Conversation } from '../src/conversationUi.ts';
+import { chatBody } from '../src/chatUi.ts';
 import { pickVoice, speakAll, splitForSpeech, type SynthLike, type UtteranceLike } from '../src/speech.ts';
 
 const DEVANAGARI = /[ऀ-ॿ]/;
@@ -54,18 +54,10 @@ test('server preference wins, then device choice, then Tamil', () => {
 });
 
 test('switching language changes what is sent, not the conversation', () => {
-  const conv: Conversation = { id: 'c1', symptom: 'dizziness', stage: 'ask_onset', status: 'active', safetyFlags: [], safetyLevel: 'follow_up', turns: [], summarySaved: false };
-  assert.deepEqual(askBody('आधे घंटे से', 'hi-IN', conv), { text: 'आधे घंटे से', language: 'hi-IN', conversationId: 'c1' });
-  assert.equal(askBody('half an hour', 'en-IN', conv).conversationId, 'c1');
-});
-
-test('response labels are localised and never show internal intents', () => {
-  const base = { conversationId: null, safety: 'normal', safetyLevel: 'normal' };
-  assert.equal(answerLabel({ ...base, intent: 'next_medication' }, 'hi-IN'), 'आरा · दवाई का समय');
-  assert.equal(answerLabel({ ...base, intent: 'medication_list' }, 'hi-IN'), 'आरा · आज की दवाइयाँ');
-  assert.equal(answerLabel({ ...base, intent: 'unknown' }, 'hi-IN'), 'आरा · स्वास्थ्य बातचीत');
-  assert.equal(answerLabel({ ...base, intent: 'urgent', safety: 'urgent', safetyLevel: 'urgent' }, 'ta-IN'), 'ஆரா · அவசர பாதுகாப்பு ஆலோசனை');
-  assert.equal(answerLabel({ ...base, intent: 'unknown' }), 'Aara · Health conversation', 'English default unchanged');
+  // Migrated from the removed conversationUi module: the active chat API keeps the same conversation across languages.
+  const id = 'c'.repeat(32);
+  assert.deepEqual(chatBody(id, 'hi-IN', 'आधे घंटे से'), { language: 'hi-IN', conversation_id: id, message: 'आधे घंटे से' });
+  assert.equal(chatBody(id, 'en-IN', 'half an hour').conversation_id, id);
 });
 
 test('patient name and medicine instructions follow the selected language', () => {

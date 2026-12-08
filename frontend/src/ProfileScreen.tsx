@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { LANGUAGES, type Lang } from './i18n';
+import { HealthMemory } from './HealthMemory';
 import {
   ABOUT_FIELDS, ALLERGY_FIELDS, LIST_FIELDS, allergiesPayload, emptyForm, formatIsoDate, fromForm, localized, missingRequired,
   optionLabel, profileStrings, toForm, type Field, type Form, type Item, type ListSection, type Profile, type ProfileResponse, type ProfileStrings,
@@ -171,6 +172,8 @@ export function ProfileScreen({ language, conversationActive, onBackToConversati
     </section>
 
     {listView('notes', n => <><p>{String(n.text)}</p>{n.date ? <small>{formatIsoDate(String(n.date), language)}</small> : null}</>)}
+
+    <HealthMemory language={language} />
 
     {/* Demo-only reset: always behind an explicit confirmation, and the server also requires {confirm: true}. */}
     <p className="profileFooter"><button className="ghost demoOnly" onClick={() => { setResetError(false); setConfirmReset(true); }}>{p.reset}</button></p>

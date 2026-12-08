@@ -6,11 +6,13 @@ import {
   ACCEPT_ATTR, blockerText, contentTypeFor, editPayload, fileSize, rxStrings, uploadUrl, validateFile,
   type Plan, type Prescription, type RxItem, type RxStrings, type Values,
 } from './rxUi';
+import { DETAIL_KEYS, eventLabel, extractedHint, extractionMessage, kindLabels, reviewStrings, type ReviewStrings } from './rxReviewUi';
 import { formatIsoDate } from './profileUi';
 
 type ActiveMed = { id: string; name: string; strength: string; time: string };
 type Props = { language: Lang; onScheduleChanged: () => void; onOpenToday: () => void; uploadsEnabled?: boolean };
 type Dialog = null | 'activate' | 'reject' | 'reset';
+const EDIT_FIELDS = ['name', 'strength', 'time', 'instruction', 'dose', 'frequency', 'duration'] as const;
 
 async function call<T>(url: string, init?: RequestInit): Promise<T> {
   const r = await fetch(url, init);
@@ -25,17 +27,19 @@ function Chip({ kind, children }: { kind: string; children: React.ReactNode }) {
 }
 
 function ValueLine({ v, s }: { v: Values; s: RxStrings }) {
-  const part = (x: string | null) => x ?? <em className="notRecorded">{s.notRecorded}</em>;
-  return <span>{part(v.name)} · {part(v.strength)} · {part(v.time)} · {part(v.instruction)}</span>;
+  const part = (x: string | null | undefined) => x ?? <em className="notRecorded">{s.notRecorded}</em>;
+  return <span>{part(v.name)} · {part(v.strength)} · {part(v.time)} · {part(v.instruction)}{v.dose ? ` · ${v.dose}` : ''}{v.frequency ? ` · ${v.frequency}` : ''}</span>;
 }
 
 export function PrescriptionScreen({ language, onScheduleChanged, onOpenToday, uploadsEnabled = true }: Props) {
   const s = rxStrings(language);
+  const r2 = reviewStrings(language);
   const [list, setList] = useState<Prescription[] | null>(null);
   const [current, setCurrent] = useState<Prescription | null>(null);
   const [meds, setMeds] = useState<ActiveMed[]>([]);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
+  const [processing, setProcessing] = useState(false);
   const [dialog, setDialog] = useState<Dialog>(null);
   const [ack, setAck] = useState(false);
   const [clinicianAck, setClinicianAck] = useState(false);
@@ -59,15 +63,20 @@ export function PrescriptionScreen({ language, onScheduleChanged, onOpenToday, u
   const open = (id: string) => run(async () => { setNotice(''); setEditing(null); setCurrent(await call<Prescription>(`/api/prescriptions/${id}`)); });
   const refreshCurrent = async () => { if (current) setCurrent(await call<Prescription>(`/api/prescriptions/${current.id}`)); };
 
-  const loadDemo = () => run(async () => { const d = await call<{ prescription: Prescription }>('/api/prescriptions/demo', { method: 'POST' }); setCurrent(d.prescription); await loadList(); });
+  // The bundled synthetic PDF goes through the same server-side reading and review pipeline as an upload.
+  const trySample = () => run(async () => {
+    setProcessing(true);
+    try { const d = await call<{ prescription: Prescription }>('/api/prescriptions/sample', { method: 'POST' }); setCurrent(d.prescription); await loadList(); }
+    finally { setProcessing(false); }
+  });
   const doUpload = async () => {
     const problem = validateFile(file);
     if (problem) { setError(s.uploadError[problem]); return; }
-    setError(''); setBusy(true);
+    setError(''); setBusy(true); setProcessing(true);
     try {
       const d = await call<{ prescription: Prescription }>(uploadUrl(file!, meta), { method: 'POST', headers: { 'Content-Type': contentTypeFor(file!) }, body: file });
       setFile(null); setMeta({ prescribedDate: '', clinicianName: '', clinicianRegistration: '' }); setCurrent(d.prescription); await loadList();
-    } catch { setError(s.uploadError.server); } finally { setBusy(false); }
+    } catch { setError(s.uploadError.server); } finally { setBusy(false); setProcessing(false); }
   };
   const decide = (item: RxItem, decision: string) => run(async () => {
     setCurrent(await call<Prescription>(`/api/prescriptions/${current!.id}/items/${item.id}`, json('PUT', { decision })));
@@ -75,7 +84,7 @@ export function PrescriptionScreen({ language, onScheduleChanged, onOpenToday, u
   const startEdit = (item: RxItem) => {
     setEditing(item.id);
     setForm({ action: item.action, targetMedicineId: item.targetMedicineId ?? '', name: item.name ?? '', strength: item.strength ?? '',
-      time: item.time ?? '', instruction: item.instruction ?? '' });
+      time: item.time ?? '', instruction: item.instruction ?? '', dose: item.dose ?? '', frequency: item.frequency ?? '', duration: item.duration ?? '' });
   };
   const saveEdit = (itemId: string | null) => run(async () => {
     const url = itemId ? `/api/prescriptions/${current!.id}/items/${itemId}` : `/api/prescriptions/${current!.id}/items`;
@@ -98,6 +107,7 @@ export function PrescriptionScreen({ language, onScheduleChanged, onOpenToday, u
   });
 
   const medName = (id: string | null) => meds.find(m => m.id === id)?.name ?? id ?? '—';
+  const fieldLabel = (k: string) => (k in s.fields ? s.fields[k as keyof RxStrings['fields']] : r2.fields[k as keyof ReviewStrings['fields']]);
 
   const itemEditor = (itemId: string | null) => <div className="editRow rxEditor">
     <label className="field"><span>{s.fields.action}</span>
@@ -106,24 +116,28 @@ export function PrescriptionScreen({ language, onScheduleChanged, onOpenToday, u
     {form.action !== 'add' && <label className="field"><span>{s.fields.target}</span>
       <select value={form.targetMedicineId ?? ''} onChange={e => setForm({ ...form, targetMedicineId: e.target.value })} aria-label={s.fields.target}>
         <option value="">{s.selectMedicine}</option>{meds.map(m => <option key={m.id} value={m.id}>{m.name} {m.strength}</option>)}</select></label>}
-    {(['name', 'strength', 'time', 'instruction'] as const).map(k => <label className="field" key={k}><span>{s.fields[k]}</span>
-      <input type={k === 'time' ? 'time' : 'text'} value={form[k] ?? ''} onChange={e => setForm({ ...form, [k]: e.target.value })} aria-label={s.fields[k]} /></label>)}
+    {EDIT_FIELDS.map(k => <label className="field" key={k}><span>{fieldLabel(k)}</span>
+      <input type={k === 'time' ? 'time' : 'text'} value={form[k] ?? ''} onChange={e => setForm({ ...form, [k]: e.target.value })} aria-label={fieldLabel(k)} /></label>)}
     <div className="editActions"><button className="primary" disabled={busy} onClick={() => void saveEdit(itemId)}>{s.save}</button>
       <button onClick={() => setEditing(null)}>{s.cancel}</button></div>
   </div>;
 
   const planPanel = (plan: Plan, items: RxItem[]) => <section className="card rxPlan" aria-labelledby="rx-plan-title">
     <h3 id="rx-plan-title">{s.planTitle}</h3>
+    {(plan.classifications ?? []).length > 0 && <ul className="rxClasses" aria-label={s.planTitle}>{plan.classifications!.map(c =>
+      <li key={c.itemId}><strong>{c.name ?? '—'}</strong> {kindLabels(c.kinds, r2).map(k => <Chip key={k} kind="class">{k}</Chip>)}</li>)}</ul>}
     {plan.blockers.length > 0 && <div className="rxBlockers" role="status"><strong>{s.blockersTitle}</strong>
       <ul>{plan.blockers.map((b, i) => <li key={i}>{blockerText(b, items, s)}</li>)}</ul></div>}
     <div className="rxPlanGrid">
       <div><h4>{s.additions}</h4>{plan.additions.length ? <ul>{plan.additions.map(a => <li key={a.itemId}><ValueLine v={a.after} s={s} /></li>)}</ul> : <p className="muted">{s.none}</p>}</div>
       <div><h4>{s.updates}</h4>{plan.updates.length ? <ul>{plan.updates.map(u => <li key={u.itemId}>
-        <div><small>{s.before}:</small> <ValueLine v={u.before} s={s} /></div><div><small>{s.after}:</small> <ValueLine v={u.after} s={s} /></div></li>)}</ul>
+        <div><small>{s.before}:</small> <ValueLine v={u.before} s={s} /></div><div><small>{s.after}:</small> <ValueLine v={u.after} s={s} /></div>
+        {(u.newlyRecorded ?? []).length > 0 && <small className="muted">{r2.newlyRecorded}: {u.newlyRecorded!.map(fieldLabel).join(', ')}</small>}</li>)}</ul>
         : <p className="muted">{s.none}</p>}</div>
       <div><h4>{s.discontinuations}</h4>{plan.discontinuations.length ? <ul>{plan.discontinuations.map(d => <li key={d.itemId}><ValueLine v={d.before} s={s} /></li>)}</ul>
         : <p className="muted">{s.none}</p>}</div>
-      <div><h4>{s.unchanged}</h4><p className="muted">{s.unchangedHint}</p>{plan.unchanged.length ? <ul>{plan.unchanged.map(u => <li key={u.id}><ValueLine v={u} s={s} /></li>)}</ul>
+      <div><h4>{s.unchanged}</h4><p className="muted">{s.unchangedHint}</p>{plan.unchanged.length ? <ul>{plan.unchanged.map(u => <li key={u.id}><ValueLine v={u} s={s} />
+        {(plan.confirmedUnchanged ?? []).some(c => c.medicineId === u.id) && <small className="muted"> — {r2.sameAsSchedule}</small>}</li>)}</ul>
         : <p className="muted">{s.none}</p>}</div>
     </div>
     {plan.rejected.length > 0 && <p className="muted">{s.rejectedLines}: {plan.rejected.map(r => r.name ?? '—').join(', ')}</p>}
@@ -133,55 +147,87 @@ export function PrescriptionScreen({ language, onScheduleChanged, onOpenToday, u
     </div>
   </section>;
 
-  const demoWarning = <div className="demoWarning" role="alert"><strong>{s.demoWarningTitle}</strong><p>{s.demoWarningBody}</p></div>;
+  const warning = (rx: Prescription) => rx.kind === 'sample'
+    ? <div className="demoWarning" role="alert"><strong>{r2.sampleWarningTitle}</strong><p>{r2.sampleWarningBody}</p></div>
+    : <div className="demoWarning" role="alert"><strong>{s.demoWarningTitle}</strong><p>{s.demoWarningBody}</p></div>;
+
+  const fieldValue = (item: RxItem, k: 'name' | 'strength' | 'time' | 'instruction' | typeof DETAIL_KEYS[number]) => {
+    const v = (item as unknown as Record<string, string | null | undefined>)[k];
+    const hint = item.extracted ? extractedHint({ extracted: item.extracted, correctedFields: item.correctedFields ?? [] }, k, r2, s.notRecorded) : null;
+    return <>{v ?? ((item.missing.includes(k)) ? <span className="missingBadge">{s.missing}</span> : <em className="notRecorded">{s.notRecorded}</em>)}
+      {hint && <small className="corrected"> ({r2.correctedBadge} · {hint})</small>}</>;
+  };
 
   const detail = (rx: Prescription) => <div className="rxDetail">
     <button className="ghost" onClick={() => { setCurrent(null); setNotice(''); void loadList(); }}>{s.back}</button>
-    {rx.synthetic && demoWarning}
+    {rx.synthetic && warning(rx)}
     <section className="card">
       <div className="profileHead"><h3>{rx.title}</h3><span>
-        {rx.synthetic && <Chip kind="demo">{s.demoBadge}</Chip>} <Chip kind={rx.status}>{s.status[rx.status]}</Chip> <Chip kind={rx.verification}>{s.verification[rx.verification]}</Chip></span></div>
+        {rx.synthetic && <Chip kind="demo">{s.demoBadge}</Chip>} <Chip kind={rx.status}>{s.status[rx.status]}</Chip> <Chip kind={rx.verification}>{s.verification[rx.verification]}</Chip>
+        {rx.extraction?.status && <> <Chip kind={`x-${rx.extraction.status}`}>{r2.status[rx.extraction.status]}</Chip></>}</span></div>
       <dl className="facts">
         <dt>{s.prescribedDate}</dt><dd>{rx.prescribedDate ? formatIsoDate(rx.prescribedDate, language) : <em className="notRecorded">{s.notRecorded}</em>}</dd>
         <dt>{s.clinicianName}</dt><dd>{rx.clinicianName ?? <em className="notRecorded">{s.notRecorded}</em>}</dd>
         <dt>{s.clinicianRegistration}</dt><dd>{rx.clinicianRegistration ?? <em className="notRecorded">{s.notRecorded}</em>}</dd>
-        <dt>{s.source}</dt><dd>{rx.file ? <a href={`/api/prescriptions/${rx.id}/file`} target="_blank" rel="noopener noreferrer">{s.viewDocument}: {rx.file.name} ({fileSize(rx.file.sizeBytes)})</a> : s.noDocument}</dd>
+        <dt>{s.source}</dt><dd>{rx.file ? <a href={`/api/prescriptions/${rx.id}/file`} target="_blank" rel="noopener noreferrer">{r2.openDocument}: {rx.file.name} ({fileSize(rx.file.sizeBytes)})</a> : s.noDocument}</dd>
       </dl>
+      {extractionMessage(rx.extraction, r2) && <p className="rxExtractionNote" role="status">{extractionMessage(rx.extraction, r2)}</p>}
+      {rx.file && rx.file.contentType.startsWith('image/') && <img className="rxPreview" src={`/api/prescriptions/${rx.id}/file`} alt={r2.openDocument} />}
+      {(rx.pages ?? []).length > 0 && <details className="rxText"><summary>{r2.documentText}</summary>
+        {rx.pages!.map(pg => <div key={pg.page}><small>{r2.page(pg.page)}</small><pre lang="en">{pg.text}</pre></div>)}</details>}
       <p className="rxHelp">{s.verificationHelp}</p>
     </section>
     {notice && <div className="savedNote" role="status">{notice} <button className="smallButton" onClick={onOpenToday}>→</button></div>}
 
     <section className="card"><h3>{s.reviewTitle}</h3>
+      {rx.extraction?.status === 'extracted' && rx.status === 'draft' && <p className="rxExtractionNote">{r2.extractedNotice}</p>}
       {(rx.items ?? []).length === 0 && <p className="muted">{s.addLineHint}</p>}
       <ul className="rxItems">{(rx.items ?? []).map(item => <li key={item.id} className={`rxItem decision-${item.decision}`}>
         <div className="rxItemHead"><Chip kind={item.action}>{s.action[item.action]}</Chip>
           {item.targetMedicineId && <small>{s.fields.target}: {medName(item.targetMedicineId)}</small>}
           <Chip kind={`d-${item.decision}`}>{s.decision[item.decision]}</Chip>
           {item.corrected && <small className="tag">{s.corrected}</small>}</div>
+        {(item.openFlags ?? []).length > 0 && <ul className="rxFlags" role="status">{item.openFlags!.map(f => <li key={f}>⚠ {r2.flags[f] ?? f}</li>)}</ul>}
         {editing === item.id ? itemEditor(item.id) : <>
           <dl className="facts compact">{(['name', 'strength', 'time', 'instruction'] as const).map(k => <React.Fragment key={k}><dt>{s.fields[k]}</dt>
-            <dd>{item[k] ?? (item.missing.includes(k) ? <span className="missingBadge">{s.missing}</span> : <em className="notRecorded">{s.notRecorded}</em>)}</dd></React.Fragment>)}
-            <dt>{s.source}</dt><dd><small>{item.origin === 'patient_entered' ? s.patientEntered : s.demoCandidate}: {item.source}</small></dd></dl>
+            <dd>{fieldValue(item, k)}</dd></React.Fragment>)}
+            {DETAIL_KEYS.filter(k => (item as unknown as Record<string, unknown>)[k] != null || (item.correctedFields ?? []).includes(k)).map(k =>
+              <React.Fragment key={k}><dt>{r2.fields[k]}</dt><dd>{fieldValue(item, k)}</dd></React.Fragment>)}
+            <dt>{s.source}</dt><dd><small>{item.origin === 'patient_entered' ? s.patientEntered : item.origin === 'extracted' ? r2.fromDocument : s.demoCandidate}
+              {item.sourcePage ? ` (${r2.page(item.sourcePage)})` : ''}: <q lang="en">{item.source}</q></small></dd></dl>
+          {(item.flags ?? []).filter(f => !(item.openFlags ?? []).includes(f) && f === 'no_explicit_time').map(f => <p key={f} className="muted"><small>{r2.flags[f]}</small></p>)}
           {rx.status === 'draft' && <div className="editActions">
             {item.decision !== 'accepted' && <button className="primary" disabled={busy} onClick={() => void decide(item, 'accepted')} aria-label={`${s.accept}: ${item.name ?? ''}`}>{s.accept}</button>}
             {item.decision !== 'rejected' && <button disabled={busy} onClick={() => void decide(item, 'rejected')} aria-label={`${s.reject}: ${item.name ?? ''}`}>{s.reject}</button>}
             {item.decision !== 'pending' && <button className="ghost" disabled={busy} onClick={() => void decide(item, 'pending')}>{s.undo}</button>}
-            <button className="ghost" disabled={busy} onClick={() => startEdit(item)}>{s.edit}</button></div>}</>}
+            <button className="ghost" disabled={busy} onClick={() => startEdit(item)} aria-label={`${s.edit}: ${item.name ?? ''}`}>{s.edit}</button></div>}</>}
       </li>)}</ul>
       {rx.status === 'draft' && (editing === 'new' ? itemEditor(null)
-        : <p><button disabled={busy} onClick={() => { setEditing('new'); setForm({ action: 'add', targetMedicineId: '', name: '', strength: '', time: '', instruction: '' }); }}>{s.addLine}</button>
+        : <p><button disabled={busy} onClick={() => { setEditing('new'); setForm({ action: 'add', targetMedicineId: '', name: '', strength: '', time: '', instruction: '', dose: '', frequency: '', duration: '' }); }}>{s.addLine}</button>
           <br /><small className="muted">{s.addLineHint}</small></p>)}
     </section>
     {rx.status === 'draft' && rx.plan && planPanel(rx.plan, rx.items ?? [])}
+    {(rx.events ?? []).length > 0 && <section className="card"><h3>{r2.reviewHistory}</h3>
+      <ol className="rxEvents">{rx.events!.map((e, i) => <li key={i}><small>{new Date(e.at).toLocaleString(language, { dateStyle: 'medium', timeStyle: 'short' })}</small> {eventLabel(e, r2)}</li>)}</ol>
+    </section>}
   </div>;
+
+  const changes = (p: Prescription) => {
+    const c = p.recordedChanges;
+    if (!c) return null;
+    const ids = [...c.added, ...c.updated, ...c.discontinued];
+    return <small>{r2.recordedChanges}: {ids.length ? ids.map(medName).join(', ') : r2.noChangesRecorded}</small>;
+  };
 
   return <div className="profileScreen rxScreen">
     <section className="intro"><h1>{s.title}</h1><p>{s.subtitle}</p></section>
     <div className="profileNotice" role="note">{s.notice}</div>
     {error && <div className="error" role="alert">{error}</div>}
+    {processing && <div className="savedNote" role="status" aria-live="polite">{r2.processing}</div>}
     {current ? detail(current) : <>
       <section className="card rxStart">
-        <div className="editActions"><button className="primary" disabled={busy} onClick={() => void loadDemo()}>{s.loadDemo}</button></div>
+        <div className="editActions"><button className="primary" disabled={busy} onClick={() => void trySample()}>{r2.trySample}</button></div>
+        <p className="muted">{r2.trySampleHint}</p>
         {uploadsEnabled ? <>
         <h3>{s.uploadTitle}</h3>
           <div className="editRow">
@@ -200,8 +246,11 @@ export function PrescriptionScreen({ language, onScheduleChanged, onOpenToday, u
           : <ul className="profileList">{list.map(p => <li key={p.id} className="rxRow">
             <div><strong>{p.title}</strong> {p.synthetic && <Chip kind="demo">{s.demoBadge}</Chip>}<br />
               {p.synthetic && <><small className="demoListNote">{s.demoListNote}</small><br /></>}
-              <small>{p.prescribedDate ? formatIsoDate(p.prescribedDate, language) : s.notRecorded}{p.clinicianName ? ` · ${p.clinicianName}` : ''}</small><br />
-              <Chip kind={p.status}>{s.status[p.status]}</Chip> <Chip kind={p.verification}>{s.verification[p.verification]}</Chip></div>
+              <small>{p.prescribedDate ? formatIsoDate(p.prescribedDate, language) : s.notRecorded}{p.clinicianName ? ` · ${p.clinicianName}` : ''}
+                {' · '}{new Date(p.createdAt).toLocaleDateString(language, { dateStyle: 'medium' })}</small><br />
+              <Chip kind={p.status}>{s.status[p.status]}</Chip> <Chip kind={p.verification}>{s.verification[p.verification]}</Chip>
+              {p.extraction?.status && <> <Chip kind={`x-${p.extraction.status}`}>{r2.status[p.extraction.status]}</Chip></>}
+              {changes(p) && <><br />{changes(p)}</>}</div>
             <button className="smallButton" onClick={() => void open(p.id)}>{s.open}</button></li>)}</ul>}
       </section>
     </>}

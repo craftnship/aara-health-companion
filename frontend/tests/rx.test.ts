@@ -102,7 +102,10 @@ test('synthetic demo warning names the demo changes and points to the prescribin
 });
 
 test('the clinician acknowledgement says this is not clinical approval', () => {
-  assert.match(rxStrings('en-IN').clinicianAckLabel, /not clinical approval.*prescribing clinician/);
-  assert.match(rxStrings('hi-IN').clinicianAckLabel, /डॉक्टर की मंज़ूरी नहीं.*पर्चा लिखने वाले डॉक्टर/);
-  assert.match(rxStrings('ta-IN').clinicianAckLabel, /மருத்துவரின் ஒப்புதல் அல்ல.*மருந்துச்சீட்டு எழுதிய மருத்துவரிடம்/);
+  // Sprint 2: also states that confirming records the patient's own understanding, and is not clinician verification.
+  assert.match(rxStrings('en-IN').clinicianAckLabel, /my own understanding.*not clinical approval or clinician verification.*prescribing clinician/);
+  assert.match(rxStrings('hi-IN').clinicianAckLabel, /मेरी अपनी समझ.*डॉक्टर की मंज़ूरी या डॉक्टर द्वारा सत्यापन नहीं.*पर्चा लिखने वाले डॉक्टर/);
+  assert.match(rxStrings('ta-IN').clinicianAckLabel, /என் சொந்தப் புரிதலை.*மருத்துவரின் ஒப்புதலோ சரிபார்ப்போ அல்ல.*மருந்துச்சீட்டு எழுதிய மருத்துவரிடம்/);
+  for (const lang of ['en-IN', 'hi-IN', 'ta-IN'] as const) assert.doesNotMatch(rxStrings(lang).ackLabel, /^$/);
+  assert.match(rxStrings('en-IN').ackLabel, /against the original prescription/);
 });

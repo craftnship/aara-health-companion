@@ -7,13 +7,14 @@ from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
+from pdf_util import NOTE_PDF
 
 import hosting
 import main
 from main import app
 
 ROOT = Path(__file__).resolve().parents[2]
-PDF = b"%PDF-1.4\n% synthetic\n%%EOF\n"
+PDF = NOTE_PDF
 COOKIE = hosting.SESSION_COOKIE
 
 

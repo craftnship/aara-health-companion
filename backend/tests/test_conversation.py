@@ -459,7 +459,8 @@ def test_voice_still_cannot_confirm_dose():
 def test_no_key_docker_compatibility(client):
     reqs = {line.split("==")[0].strip().lower() for line in (BACKEND / "requirements.txt").read_text().splitlines() if line.strip()}
     # google-genai is optional at runtime: imported lazily, only when Gemini is explicitly enabled.
-    assert reqs == {"fastapi", "uvicorn", "pydantic", "google-genai"}
+    # pypdf (Sprint 2): pure-Python, offline PDF text extraction; no network access.
+    assert reqs == {"fastapi", "uvicorn", "pydantic", "google-genai", "pypdf"}
     assert client.get("/api/health").json()["api_key_required"] is False
     tree = ast.parse((BACKEND / "conversation.py").read_text())
     imported = {n.names[0].name.split(".")[0] for n in ast.walk(tree) if isinstance(n, ast.Import)} | \

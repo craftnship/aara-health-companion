@@ -123,6 +123,7 @@ export type ChatStrings = {
   confirmYes: string; notNow: string; done: string; chooseOne: string; urgent: string; refusal: string;
   medicine: string; appointment: string; saved: string; change: string; prescription: string; replay: string;
   verified: string; patientConfirmed: string; stopped: string; takenToday: string; summaryTitle: string;
+  reference: string; reactions: string; warnings: string; openSource: string; revised: string; notAboutYou: string; asPublished: string;
 };
 
 const en: ChatStrings = {
@@ -131,7 +132,7 @@ const en: ChatStrings = {
   confirmYes: 'Yes, save it', notNow: 'Not now', done: 'Done', chooseOne: 'Choose one:', urgent: 'Urgent safety advice',
   refusal: 'Aara can’t do this', medicine: 'Medicine', appointment: 'Appointment', saved: 'Saved for your clinician',
   change: 'Recorded change', prescription: 'Prescription', replay: 'Play this message', verified: 'Verified sample',
-  patientConfirmed: 'Patient-confirmed · not clinician-verified', stopped: 'Stopped', takenToday: '✓ taken today', summaryTitle: 'Saved symptom summary',
+  patientConfirmed: 'Patient-confirmed · not clinician-verified', stopped: 'Stopped', takenToday: '✓ taken today', summaryTitle: 'Saved symptom summary', reference: 'Published medicine information', reactions: 'Commonly reported', warnings: 'Label warnings', openSource: 'Open the source label (DailyMed)', revised: 'Label revised', notAboutYou: 'General published information — not about you, and not proof that a medicine caused anything. Demonstration content pending clinical review.', asPublished: 'Shown in English, as published.',
 };
 const hi: ChatStrings = {
   title: 'बातचीत', empty: 'अपनी दवाइयों, स्वास्थ्य रिकॉर्ड या अपनी तबीयत के बारे में पूछिए।', thinking: 'आरा सोच रही है…',
@@ -139,7 +140,7 @@ const hi: ChatStrings = {
   confirmYes: 'हाँ, सेव करें', notNow: 'अभी नहीं', done: 'हो गया', chooseOne: 'एक चुनिए:', urgent: 'तुरंत सुरक्षा सलाह',
   refusal: 'आरा यह नहीं कर सकती', medicine: 'दवा', appointment: 'अपॉइंटमेंट', saved: 'डॉक्टर के लिए सेव किया गया',
   change: 'दर्ज बदलाव', prescription: 'पर्चा', replay: 'यह संदेश सुनें', verified: 'सत्यापित नमूना',
-  patientConfirmed: 'मरीज़ द्वारा पुष्टि · डॉक्टर द्वारा सत्यापित नहीं', stopped: 'बंद', takenToday: '✓ आज ली गई', summaryTitle: 'सेव किया गया लक्षण सारांश',
+  patientConfirmed: 'मरीज़ द्वारा पुष्टि · डॉक्टर द्वारा सत्यापित नहीं', stopped: 'बंद', takenToday: '✓ आज ली गई', summaryTitle: 'सेव किया गया लक्षण सारांश', reference: 'प्रकाशित दवा जानकारी', reactions: 'आम तौर पर बताए गए', warnings: 'लेबल की चेतावनियाँ', openSource: 'स्रोत लेबल खोलें (DailyMed)', revised: 'लेबल संशोधन', notAboutYou: 'प्रकाशित सामान्य जानकारी — आपके बारे में नहीं, और इसका सबूत नहीं कि किसी दवा से कुछ हुआ। डॉक्टर की समीक्षा बाक़ी डेमो सामग्री।', asPublished: 'जैसे प्रकाशित है, अंग्रेज़ी में दिखाया गया।',
 };
 const ta: ChatStrings = {
   title: 'உரையாடல்', empty: 'உங்கள் மருந்துகள், உடல்நலப் பதிவு அல்லது உடல்நிலை பற்றி கேளுங்கள்.', thinking: 'ஆரா யோசிக்கிறது…',
@@ -147,7 +148,7 @@ const ta: ChatStrings = {
   confirmYes: 'ஆம், சேமி', notNow: 'இப்போது வேண்டாம்', done: 'முடிந்தது', chooseOne: 'ஒன்றைத் தேர்ந்தெடுங்கள்:', urgent: 'அவசர பாதுகாப்பு ஆலோசனை',
   refusal: 'ஆராவால் இதைச் செய்ய முடியாது', medicine: 'மருந்து', appointment: 'சந்திப்பு', saved: 'மருத்துவருக்காகச் சேமிக்கப்பட்டது',
   change: 'பதிவான மாற்றம்', prescription: 'மருந்துச்சீட்டு', replay: 'இந்தச் செய்தியைக் கேள்', verified: 'சரிபார்க்கப்பட்ட மாதிரி',
-  patientConfirmed: 'நோயாளி உறுதிப்படுத்தியது · மருத்துவர் சரிபார்க்கவில்லை', stopped: 'நிறுத்தப்பட்டது', takenToday: '✓ இன்று எடுத்தது',
+  patientConfirmed: 'நோயாளி உறுதிப்படுத்தியது · மருத்துவர் சரிபார்க்கவில்லை', stopped: 'நிறுத்தப்பட்டது', takenToday: '✓ இன்று எடுத்தது', reference: 'வெளியிடப்பட்ட மருந்துத் தகவல்', reactions: 'பொதுவாகப் பதிவானவை', warnings: 'லேபிள் எச்சரிக்கைகள்', openSource: 'மூல லேபிளைத் திற (DailyMed)', revised: 'லேபிள் திருத்தம்', notAboutYou: 'வெளியிடப்பட்ட பொதுத் தகவல் — உங்களைப் பற்றியது அல்ல; ஒரு மருந்தால் ஏதோ நடந்தது என்பதற்கான ஆதாரமும் அல்ல. மருத்துவ மதிப்பாய்வுக்குக் காத்திருக்கும் டெமோ உள்ளடக்கம்.', asPublished: 'வெளியிடப்பட்டபடி ஆங்கிலத்தில் காட்டப்படுகிறது.',
   summaryTitle: 'சேமிக்கப்பட்ட அறிகுறி சுருக்கம்',
 };
 export const CHAT_STRINGS: Record<Lang, ChatStrings> = { 'en-IN': en, 'hi-IN': hi, 'ta-IN': ta };

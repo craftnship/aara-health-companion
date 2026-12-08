@@ -13,7 +13,10 @@ import json
 # Verification of a schedule entry. Patient confirmation is NEVER clinical verification.
 SYNTHETIC_VERIFIED = "synthetic_verified"   # built-in synthetic demo schedule
 PATIENT_CONFIRMED = "patient_confirmed"     # from a prescription the patient reviewed; not clinician-verified
-FIELDS = ("name", "name_ta", "name_hi", "strength", "time", "instruction", "instruction_ta", "instruction_hi")
+FIELDS = ("name", "name_ta", "name_hi", "strength", "time", "instruction", "instruction_ta", "instruction_hi",
+          "dose", "frequency", "duration", "formulation", "route")
+# Sprint 2 (additive): details recorded from a reviewed prescription. Baseline rows leave them NULL ("not recorded").
+DETAIL_COLUMNS = ("dose", "frequency", "duration", "formulation", "route")
 
 
 def create_tables(conn):
@@ -21,6 +24,8 @@ def create_tables(conn):
                  "name_ta TEXT, name_hi TEXT, strength TEXT NOT NULL, time TEXT NOT NULL, instruction TEXT, instruction_ta TEXT, "
                  "instruction_hi TEXT, status TEXT NOT NULL DEFAULT 'active', verification TEXT NOT NULL, source TEXT NOT NULL, "
                  "prescription_id TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, discontinued_at TEXT)")
+    import prescriptions  # local import: prescriptions imports schedule
+    prescriptions._ensure_columns(conn, "medications", {c: "TEXT" for c in DETAIL_COLUMNS})
     conn.execute("CREATE TABLE IF NOT EXISTS medication_history (id INTEGER PRIMARY KEY AUTOINCREMENT, medicine_id TEXT NOT NULL, "
                  "change TEXT NOT NULL, before TEXT, after TEXT, prescription_id TEXT, changed_at TEXT NOT NULL)")
 
@@ -65,9 +70,8 @@ def _snapshot(med):
 
 
 def add(conn, patient_id, medicine_id, values, prescription_id, now_iso):
-    conn.execute("INSERT INTO medications (id, patient_id, name, name_ta, name_hi, strength, time, instruction, instruction_ta, "
-                 "instruction_hi, status, verification, source, prescription_id, created_at, updated_at) "
-                 "VALUES (?,?,?,?,?,?,?,?,?,?, 'active', ?, 'prescription', ?, ?, ?)",
+    conn.execute(f"INSERT INTO medications (id, patient_id, {', '.join(FIELDS)}, status, verification, source, prescription_id, "
+                 f"created_at, updated_at) VALUES (?,?,{','.join('?' * len(FIELDS))}, 'active', ?, 'prescription', ?, ?, ?)",
                  (medicine_id, patient_id, *(values.get(f) for f in FIELDS), PATIENT_CONFIRMED, prescription_id, now_iso, now_iso))
     _history(conn, medicine_id, "added", None, get(conn, patient_id, medicine_id), prescription_id, now_iso)
 

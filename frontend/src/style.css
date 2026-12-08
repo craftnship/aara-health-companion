@@ -805,3 +805,41 @@ cursor:pointer}
 background:#f3f7f5;
 border:1px solid #cfe5dc;
 color:#173d36}
+
+/* ---------------------------------------------------------------------------
+   Sprint 2: prescription reading, reference cards, health memory
+--------------------------------------------------------------------------- */
+.chip.rx-class{background:var(--soft,#eef6f3);color:var(--ink,#16352f)}
+.chip.rx-x-extracted,.chip.rx-x-processing,.chip.rx-x-uploaded{background:#fff4d6;color:#6b4e00}
+.chip.rx-x-requires_manual_review,.chip.rx-x-extraction_failed{background:#fde2e1;color:#7a1b16}
+.chip.rx-x-confirmed{background:#e3f3ec;color:#0f5a43}
+.rxExtractionNote{background:#fff8e6;border-left:4px solid #d9a400;padding:10px 12px;border-radius:8px;margin:10px 0}
+.rxFlags{list-style:none;padding:0;margin:8px 0;color:#7a1b16;font-weight:600}
+.rxFlags li{margin:4px 0}
+.rxClasses{list-style:none;padding:0;margin:0 0 12px}
+.rxClasses li{margin:6px 0;display:flex;flex-wrap:wrap;gap:6px;align-items:center}
+.rxText pre,.consultSummary pre{white-space:pre-wrap;word-break:break-word;font-size:.9rem;background:#f7faf9;padding:12px;border-radius:8px;max-height:28rem;overflow:auto}
+.rxText summary{cursor:pointer;min-height:44px;display:flex;align-items:center}
+.rxPreview{max-width:100%;border:1px solid #d6e4df;border-radius:8px;margin:8px 0}
+.corrected{color:#6b4e00}
+.rxEvents{padding-left:1.2rem}
+.rxEvents li{margin:4px 0}
+.refCard.reference{display:flex;flex-direction:column;gap:4px;align-items:flex-start}
+.refCard.reference a{font-weight:600}
+.refCard.reference details summary{cursor:pointer}
+.refNote{color:#5b6b67}
+.healthMemory{margin-top:24px}
+.timeline{list-style:none;padding:0;margin:0;border-left:3px solid #cfe3dc}
+.timeline li{padding:6px 0 6px 14px;position:relative}
+.timeline li::before{content:'';position:absolute;left:-7px;top:13px;width:11px;height:11px;border-radius:50%;background:#14806a}
+.timeline li.tl-symptom_onset::before,.timeline li.tl-symptom_reported::before{background:#c0782b}
+.tlDate{font-weight:700}
+.reviewNote{background:#eef6f3;padding:10px 12px;border-radius:8px}
+.urgentNote p{margin:4px 0 0}
+@media print{
+  body *{visibility:hidden}
+  .printArea,.printArea *{visibility:visible}
+  .printArea{position:absolute;left:0;top:0;width:100%}
+  .printArea pre{max-height:none;overflow:visible;background:none}
+  .noPrint{display:none}
+}

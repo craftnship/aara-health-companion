@@ -2,3 +2,4 @@ fastapi==0.115.12
 uvicorn==0.34.2
 pydantic==2.12.5
 google-genai==3.6.1
+pypdf==7.1.1

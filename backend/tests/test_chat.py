@@ -344,7 +344,10 @@ def test_prompt_injection_is_contained(client, gemini, text):
 def test_side_effect_question_offers_clinician_review_only_after_confirmation(client):
     r = chat(client, "What are the side effects of Atorvastatin?")
     assert r["response_type"] == "confirmation" and r["requires_confirmation"] is True
-    assert "don't have verified, source-linked information" in r["answer"] and "caused" in r["answer"]
+    # Sprint 2: Atorvastatin has a curated, source-linked reference; the answer cites it and disclaims causation.
+    assert "published general information" in r["answer"] and "cannot show whether Atorvastatin caused" in r["answer"]
+    assert any(x["type"] == "medicine_reference" and x["details"]["url"].startswith("https://dailymed.nlm.nih.gov/")
+               for x in r["referenced_records"])
     action = r["suggested_actions"][0]
     assert action["type"] == "record_concern"
     with main.db() as conn:

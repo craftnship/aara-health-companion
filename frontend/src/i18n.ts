@@ -46,7 +46,6 @@ export type Strings = {
   followUpLabel: string; footer: string; publicDemo: string;
   confirmTitle: string; confirmText: (medicine: string) => string; confirmYes: string; confirmCancel: string;
   status: Record<'active' | 'completed' | 'escalated' | 'cancelled', string>;
-  labels: Record<'health' | 'medicine' | 'list' | 'dose' | 'safety' | 'urgent' | 'profile', string>;
   noSynthesis: string; noVoice: string; speechError: (e: string) => string; noRecognition: string;
   micError: (code: string) => string; speechServiceHint: string; preferenceNotSaved: string;
 };
@@ -74,7 +73,6 @@ const ta: Strings = {
   confirmTitle: 'மருந்து எடுத்ததை உறுதிப்படுத்தவா?', confirmText: m => `இன்று ${m} மருந்தை நீங்களே எடுத்ததாகப் பதிவு செய்கிறீர்கள். உறுதியாக இருந்தால் மட்டும் உறுதிப்படுத்துங்கள்.`,
   confirmYes: 'ஆம், எடுத்தேன்', confirmCancel: 'ரத்து / உறுதியில்லை',
   status: { active: 'உரையாடல் நடக்கிறது', completed: 'முடிந்தது', escalated: 'அவசர உதவி தேவை', cancelled: 'ரத்து செய்யப்பட்டது' },
-  labels: { health: 'ஆரா · உடல்நல உரையாடல்', medicine: 'ஆரா · மருந்து அட்டவணை', list: 'ஆரா · இன்றைய மருந்துகள்', dose: 'ஆரா · மருந்து உறுதிப்படுத்தல்', safety: 'ஆரா · மருந்து பாதுகாப்பு', urgent: 'ஆரா · அவசர பாதுகாப்பு ஆலோசனை', profile: 'ஆரா · உடல்நல பதிவு' },
   noSynthesis: 'இந்த உலாவியில் குரல் வெளியீடு இல்லை. கீழே உள்ள எழுத்து பதிலைப் படிக்கவும்.',
   noVoice: 'இந்தச் சாதனத்தில் தமிழ் குரல் இல்லை. பதில் எழுத்தாகக் காட்டப்படுகிறது; சாதன மொழி அமைப்புகளில் தமிழ் குரலைச் சேர்க்கலாம் அல்லது Chrome-ஐப் பயன்படுத்தலாம்.',
   speechError: e => `குரல் பிழை: ${e}. எழுத்து பதில் கிடைக்கிறது.`,
@@ -113,7 +111,6 @@ const hi: Strings = {
   confirmTitle: 'दवाई लेने की पुष्टि करें?', confirmText: m => `आप दर्ज कर रही हैं कि आज आपने ख़ुद ${m} ली है। पूरी तरह पक्का हो तभी पुष्टि करें।`,
   confirmYes: 'हाँ, मैंने ले ली', confirmCancel: 'रद्द करें / पक्का नहीं',
   status: { active: 'बातचीत जारी है', completed: 'पूरी हुई', escalated: 'इमरजेंसी मदद की सलाह', cancelled: 'रद्द की गई' },
-  labels: { health: 'आरा · स्वास्थ्य बातचीत', medicine: 'आरा · दवाई का समय', list: 'आरा · आज की दवाइयाँ', dose: 'आरा · दवाई की पुष्टि', safety: 'आरा · दवाई सुरक्षा', urgent: 'आरा · तुरंत सुरक्षा सलाह', profile: 'आरा · स्वास्थ्य रिकॉर्ड' },
   noSynthesis: 'इस ब्राउज़र में आवाज़ में जवाब उपलब्ध नहीं है। नीचे लिखा जवाब पढ़िए।',
   noVoice: 'इस डिवाइस पर हिन्दी आवाज़ नहीं मिली। जवाब लिखकर दिखाया गया है; आप डिवाइस की भाषा सेटिंग में हिन्दी आवाज़ जोड़ सकती हैं या Chrome इस्तेमाल कर सकती हैं।',
   speechError: e => `आवाज़ में गड़बड़ी: ${e}। लिखा हुआ जवाब उपलब्ध है।`,
@@ -152,7 +149,6 @@ const en: Strings = {
   confirmTitle: 'Confirm medicine taken?', confirmText: m => `You are recording that you personally took ${m} today. Confirm only if you are certain.`,
   confirmYes: 'Yes, I took it', confirmCancel: 'Cancel / Not sure',
   status: { active: 'In progress', completed: 'Completed', escalated: 'Emergency advised', cancelled: 'Cancelled' },
-  labels: { health: 'Aara · Health conversation', medicine: 'Aara · Medicine schedule', list: "Aara · Today's medicines", dose: 'Aara · Dose confirmation', safety: 'Aara · Medicine safety', urgent: 'Aara · Urgent safety advice', profile: 'Aara · Health record' },
   noSynthesis: 'Audio output is not available in this browser. Read the transcript below.',
   noVoice: 'No English voice was found on this device. The answer is shown as text; you can add a voice in your device language settings or use Chrome.',
   speechError: e => `Speech error: ${e}. The text answer is available.`,

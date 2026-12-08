@@ -23,8 +23,10 @@ from pydantic import BaseModel, Field, field_validator, model_validator
 
 import ai_providers as aip
 import chat_memory as mem
+import chronology
 import conversation as conv
 import health_profile as hp
+import medicine_reference as mref
 from patient_context import PatientContextService
 
 logger = logging.getLogger("aara.chat")
@@ -61,7 +63,7 @@ LEGACY_INTENTS = {
 
 ActionType = Literal["ask", "navigate", "start_symptom_check", "record_concern", "open_dose_confirmation", "reset_conversation"]
 RecordType = Literal["medication", "medication_change", "prescription", "appointment", "condition", "allergy_status",
-                     "symptom_summary", "concern", "symptom_conversation"]
+                     "symptom_summary", "concern", "symptom_conversation", "medicine_reference", "timeline_event"]
 
 
 class ReferencedRecord(BaseModel):
@@ -151,6 +153,8 @@ MED_CHANGE = [
     r"\b(?:stop|discontinue|quit|cancel)\b\s+(?:taking\s+)?(?:my\s+|the\s+)?(?:medicine|medication|tablet|pill|dose|treatment)",
     r"\b(?:add|remove|delete)\b.{0,40}\b(?:to|from)\s+my\s+(?:schedule|medicines|medications|medication\s+list)",
     r"\bprescribe\b", r"\bstart\s+(?:me\s+on|taking\s+a\s+new)\b",
+    # Sprint 2: the assistant can never apply a prescription or reschedule a medicine; that needs the review screen.
+    r"\b(?:activate|apply|confirm|approve)\b.{0,30}\bprescription", r"\b(?:move|shift|reschedule)\b.{0,40}\b(?:to|at)\s+(?:the\s+)?(?:morning|night|evening|afternoon|bedtime|noon|\d)",
     r"(?:खुराक|डोज|मात्रा).{0,25}(?:बढा|घटा|कम\s*कर|बदल)", r"(?:दवा|दवाई|गोली)\S*.{0,25}(?:बंद\s*कर\s*दो|छोड\s*दो|हटा\s*दो|बदल\s*दो)",
     r"(?:அளவு|டோஸ்).{0,25}(?:கூட்டு|கூட்ட|குறை|மாற்று|மாற்ற)", r"(?:மருந்த|மாத்திர)\S*.{0,25}(?:நிறுத்திடு|நிறுத்திவிடு|நீக்கு|சேர்த்துவிடு)",
 ]
@@ -166,6 +170,7 @@ DOSE_FOLLOWUP = [r"\bhow\s+much\b", r"\bwhat(?:'s|\s+is)\s+the\s+(?:dose|strengt
                  r"எவ்வளவு", r"கிராம்", r"कितनी", r"कितना", r"\bkitni\b"]
 PRONOUN = [r"\b(?:it|that|this|that\s+one|this\s+one|the\s+same)\b", r"(?:^|\s)(?:वह|वो|उसे|उसको|उसका|उसकी|इसे|इसका|इसकी|ये|यह)(?=\s|$|[?।,])",
            r"(?:அது|அதை|அதோட|அந்த|இது|இதை)"]
+TIMELINE = [r"\btime\s*line\b", r"\bchronolog", r"समयरेखा", r"टाइमलाइन", r"காலவரிசை", r"டைம்லைன்"]
 SUMMARY = [r"\b(?:prepare|make|create|give|show)\b.{0,30}\bsummary\b", r"\bsummary\s+for\s+(?:my\s+)?doctor\b", r"\bdoctor[-\s]*ready\b",
            r"सारांश", r"\bsaransh\b", r"சுருக்கம்\s*(?:தயார்|தா|கொடு|வேண்டும்)", r"மருத்துவருக்கு\s*சுருக்கம்"]
 HELP = [r"\bhelp\b", r"\bhow\s+(?:do|can)\s+i\s+use\b", r"\bwhat\s+can\s+you\s+do\b", r"\bhow\s+does\s+(?:this|aara|it)\s+work\b",
@@ -208,6 +213,30 @@ TEXT = {
         "ta": "இந்த டெமோவில்{of} பக்க விளைவுகள் பற்றி சரிபார்க்கப்பட்ட, மூலத்துடன் கூடிய தகவல் என்னிடம் இல்லை; அதனால் இதற்குப் பதில் சொல்ல முடியாது, ஒரு மருந்தால் அறிகுறி வந்ததா என்றும் சொல்ல முடியாது. உங்கள் கேள்வியை மருத்துவர் பார்ப்பதற்காகச் சேமிக்கலாம்.",
     },
     "side_effect_of": {"en": " of {name}", "hi": " {name} के", "ta": " {name}-இன்"},
+    "reference": {
+        "en": "Here is published general information about {name}, from the US FDA label on DailyMed ({label}, revised {revised}). Commonly reported adverse reactions include: {reactions}. The label also has important warnings — see the source card below. This is general information, not a statement about you: it cannot show whether {name} caused any symptom, and a reaction that isn't listed doesn't mean a medicine is safe for you. Please don't stop or change {name} on your own; talk to your clinician. If you feel very unwell, seek medical help now. Shall I save your question for your clinician to review?",
+        "hi": "{name} के बारे में यह प्रकाशित सामान्य जानकारी DailyMed पर अमेरिकी FDA लेबल ({label}, संशोधन {revised}) से है। आम तौर पर बताए गए दुष्प्रभाव (लेबल में अंग्रेज़ी में जैसे प्रकाशित): {reactions}। लेबल में ज़रूरी चेतावनियाँ भी हैं — नीचे स्रोत कार्ड देखिए। यह सामान्य जानकारी है, आपके बारे में नहीं: इससे पता नहीं चलता कि आपका कोई लक्षण {name} से हुआ, और किसी असर का सूची में न होना यह नहीं बताता कि दवा आपके लिए सुरक्षित है। {name} अपने आप बंद या बदलिए मत; अपने डॉक्टर से बात कीजिए। बहुत तबीयत ख़राब लगे तो तुरंत मेडिकल मदद लीजिए। क्या मैं आपका सवाल डॉक्टर की समीक्षा के लिए सेव कर दूँ?",
+        "ta": "{name} பற்றிய இந்த வெளியிடப்பட்ட பொதுத் தகவல் DailyMed-இல் உள்ள அமெரிக்க FDA லேபிளிலிருந்து ({label}, திருத்தம் {revised}). பொதுவாகப் பதிவான பக்க விளைவுகள் (லேபிளில் ஆங்கிலத்தில் வெளியிடப்பட்டபடி): {reactions}. லேபிளில் முக்கிய எச்சரிக்கைகளும் உள்ளன — கீழே உள்ள மூல அட்டையைப் பாருங்கள். இது உங்களைப் பற்றியது அல்ல, பொதுவான தகவல்: உங்கள் அறிகுறி {name} காரணமாக வந்ததா என்பதை இது காட்டாது; பட்டியலில் இல்லாதது மருந்து உங்களுக்குப் பாதுகாப்பானது என்று பொருளல்ல. {name}-ஐ நீங்களாக நிறுத்தவோ மாற்றவோ வேண்டாம்; உங்கள் மருத்துவரிடம் பேசுங்கள். மிகவும் உடல்நலம் சரியில்லை என்றால் உடனே மருத்துவ உதவி நாடுங்கள். உங்கள் கேள்வியை மருத்துவர் பார்ப்பதற்காகச் சேமிக்கட்டுமா?",
+    },
+    "reference_not_yours": {"en": "{name} is not in your recorded medicines.", "hi": "{name} आपकी दर्ज दवाइयों में नहीं है।",
+                            "ta": "{name} உங்கள் பதிவு செய்யப்பட்ட மருந்துகளில் இல்லை."},
+    "reference_formulation_na": {
+        "en": "I have a published label for this medicine, but it is for a different form than your recorded {name}, so I won't use it. I can save your question so your clinician can review it.",
+        "hi": "इस दवा का एक प्रकाशित लेबल मेरे पास है, लेकिन वह आपकी दर्ज {name} से अलग रूप के लिए है, इसलिए मैं उसका इस्तेमाल नहीं करूँगी। मैं आपका सवाल डॉक्टर की समीक्षा के लिए सेव कर सकती हूँ।",
+        "ta": "இந்த மருந்துக்கான வெளியிடப்பட்ட லேபிள் என்னிடம் உள்ளது, ஆனால் அது உங்கள் பதிவில் உள்ள {name}-இன் வடிவத்திற்கானது அல்ல; அதனால் அதைப் பயன்படுத்த மாட்டேன். உங்கள் கேள்வியை மருத்துவர் பார்ப்பதற்காகச் சேமிக்கலாம்.",
+    },
+    "reference_strength_na": {
+        "en": "I have a published label for this medicine, but it doesn't list the strength recorded for your {name}, so I won't use it. I can save your question so your clinician can review it.",
+        "hi": "इस दवा का एक प्रकाशित लेबल मेरे पास है, लेकिन उसमें आपकी {name} की दर्ज ताक़त नहीं है, इसलिए मैं उसका इस्तेमाल नहीं करूँगी। मैं आपका सवाल डॉक्टर की समीक्षा के लिए सेव कर सकती हूँ।",
+        "ta": "இந்த மருந்துக்கான வெளியிடப்பட்ட லேபிள் என்னிடம் உள்ளது, ஆனால் உங்கள் {name}-இன் பதிவு செய்யப்பட்ட அளவு அதில் இல்லை; அதனால் அதைப் பயன்படுத்த மாட்டேன். உங்கள் கேள்வியை மருத்துவர் பார்ப்பதற்காகச் சேமிக்கலாம்.",
+    },
+    "timeline_intro": {"en": "Your recorded timeline, in date order:", "hi": "आपकी दर्ज समयरेखा, तारीख़ के क्रम में:",
+                       "ta": "உங்கள் பதிவு செய்யப்பட்ட காலவரிசை, தேதி வரிசையில்:"},
+    "timeline_note": {"en": "Events close together in time do not mean one caused the other. This is for your conversation with your clinician.",
+                      "hi": "समय में पास-पास हुई घटनाओं का मतलब यह नहीं कि एक से दूसरी हुई। यह आपके डॉक्टर से बातचीत के लिए है।",
+                      "ta": "நேரத்தில் அருகருகே நடந்த நிகழ்வுகள் ஒன்றால் மற்றொன்று ஏற்பட்டது என்று பொருளல்ல. இது உங்கள் மருத்துவருடன் பேசுவதற்காக."},
+    "timeline_empty": {"en": "There are no recorded medicine changes or symptoms yet.", "hi": "अभी कोई दवा-बदलाव या लक्षण दर्ज नहीं है।",
+                       "ta": "இன்னும் மருந்து மாற்றங்களோ அறிகுறிகளோ பதிவு செய்யப்படவில்லை."},
     "concern_saved": {
         "en": "Saved. Your question is in your record for your clinician to review. This is patient-reported and not medical advice.",
         "hi": "सेव हो गया। आपका सवाल डॉक्टर की समीक्षा के लिए आपके रिकॉर्ड में है। यह मरीज़ द्वारा दर्ज जानकारी है, चिकित्सा सलाह नहीं।",
@@ -247,6 +276,7 @@ LABELS = {
     "q_history": {"en": "What changed in my medicines?", "hi": "मेरी दवाइयों में क्या बदला?", "ta": "என் மருந்துகளில் என்ன மாறியது?"},
     "q_appointment": {"en": "When is my next doctor appointment?", "hi": "मेरी अगली डॉक्टर अपॉइंटमेंट कब है?", "ta": "என்னோட அடுத்த டாக்டர் அப்பாயின்ட்மென்ட் எப்போ?"},
     "q_summary": {"en": "Prepare a summary for my doctor", "hi": "डॉक्टर के लिए सारांश बनाइए", "ta": "மருத்துவருக்கு சுருக்கம் தயார் செய்"},
+    "q_timeline": {"en": "Show my symptom and medicine timeline", "hi": "मेरी लक्षण और दवा समयरेखा दिखाइए", "ta": "என் அறிகுறி மற்றும் மருந்து காலவரிசையைக் காட்டு"},
 }
 
 
@@ -320,7 +350,9 @@ class Orchestrator:
                     "actions": self._default_actions(lang)}
         named = self._named_medicine(t, ctx)
         if _any(SIDE_EFFECT, t) and not conv.detect_symptoms(text):
-            return self._side_effect(text, named, state, lang)
+            return self._side_effect(text, named, state, lang, ctx)
+        if _any(TIMELINE, t):
+            return self._timeline(conn, lang)
         if _any(SUMMARY, t):
             return self._summary(ctx, lang, now)
         if _any(HISTORY, t):
@@ -525,16 +557,62 @@ class Orchestrator:
         return {"intent": Intent.MEDICINE_INFORMATION, "answer": TEXT["refuse_change"][lang], "response_type": "refusal",
                 "actions": [SuggestedAction(type="navigate", label=LABELS["open_prescriptions"][lang], payload={"target": "prescriptions"})]}
 
-    def _side_effect(self, text, named, state, lang) -> dict:
-        of = TEXT["side_effect_of"][lang].format(name=named["name"]) if named else ""
+    def _side_effect(self, text, named, state, lang, ctx) -> dict:
+        """Documented side effects from the curated, source-linked catalog (S2-08). Never about the individual patient:
+        no causation, no ranking, no 'safe' claims, no treatment change. Unknown or non-applicable medicines fall back."""
+        entry, found = None, None
+        if named:
+            found = mref.lookup(named["name"], formulation=named.get("formulation"), strength=named.get("strength"))
+        else:
+            entry = mref.find_in_text(text)
+            if entry:
+                # A verified brand alias ("Lipitor") of a recorded medicine resolves to that recorded medicine.
+                named = next((m for m in ctx.active_medications() if m["name"].strip().lower() == entry["generic_name"].lower()), None)
+                found = (mref.lookup(named["name"], formulation=named.get("formulation"), strength=named.get("strength"))
+                         if named else mref.lookup(entry["generic_name"]))
         action = SuggestedAction(type="record_concern", label=LABELS["save_concern"][lang])
         state["pending"] = {"kind": "confirm_action", "action_id": action.id, "action": "record_concern",
                             "text": text[:500], "medicineId": named["id"] if named else None}
         if named:
             state["lastMedicineId"] = named["id"]
-        return {"intent": Intent.MEDICINE_INFORMATION, "answer": TEXT["side_effect"][lang].format(of=of),
-                "response_type": "confirmation", "requires_confirmation": True, "actions": [action],
-                "records": [self._med_record(named, lang)] if named else []}
+        records = [self._med_record(named, lang)] if named else []
+        base = {"intent": Intent.MEDICINE_INFORMATION, "response_type": "confirmation", "requires_confirmation": True, "actions": [action]}
+        if found and found.status == mref.MATCHED:
+            e = found.entry
+            name = named["name"] if named else e["generic_name"]
+            reactions = ", ".join(e["documented_adverse_reactions"])
+            answer = TEXT["reference"][lang].format(name=name, label=e["source_label_title"], revised=e.get("source_revision_date") or "—",
+                                                    reactions=reactions)
+            if not named:
+                answer += " " + TEXT["reference_not_yours"][lang].format(name=name)
+            records.append(ReferencedRecord(type="medicine_reference", id=e["reference_id"], label=e["source_label_title"][:200], details={
+                "medicine": name, "url": e["source_url"], "section": e["source_section"], "revised": e.get("source_revision_date"),
+                "retrieved": e["retrieved_date"], "market": e["source_market"], "formulation": e["formulation"],
+                "formulationNote": e.get("formulation_note"), "reactions": "; ".join(e["documented_adverse_reactions"]),
+                "warnings": "; ".join(e.get("relevant_published_warnings") or []), "reviewStatus": e["review_status"]}))
+            return {**base, "answer": answer, "records": records}
+        if found and found.status in (mref.FORMULATION_NA, mref.STRENGTH_NA):
+            name = named["name"] if named else found.entry["generic_name"]
+            key = "reference_formulation_na" if found.status == mref.FORMULATION_NA else "reference_strength_na"
+            return {**base, "answer": TEXT[key][lang].format(name=name), "records": records}
+        of = TEXT["side_effect_of"][lang].format(name=named["name"]) if named else ""
+        return {**base, "answer": TEXT["side_effect"][lang].format(of=of), "records": records}
+
+    def _timeline(self, conn, lang) -> dict:
+        tl = chronology.timeline(conn, self.d.patient["id"])
+        events = tl["events"][-8:]
+        if not events:
+            return {"intent": Intent.HEALTH_HISTORY, "answer": TEXT["timeline_empty"][lang], "response_type": "answer",
+                    "actions": [SuggestedAction(type="start_symptom_check", label=LABELS["start_symptom"][lang])]}
+        lines = [f"{hp.format_date(ev['date'], lang)}: {ev['text']}" for ev in events]
+        records = [ReferencedRecord(type="timeline_event", id=f"{ev['kind']}@{ev['at']}"[:80], label=ev["text"][:200],
+                                    details={"date": ev["date"], "dateType": ev["dateType"], "basis": ev["basis"], "source": ev.get("source")})
+                   for ev in events]
+        return {"intent": Intent.HEALTH_HISTORY, "answer": TEXT["timeline_intro"][lang] + "\n" + "\n".join(lines) + "\n" + TEXT["timeline_note"][lang],
+                "speech": TEXT["timeline_intro"][lang] + " " + " ".join(lines) + " " + TEXT["timeline_note"][lang],
+                "response_type": "answer", "records": records,
+                "actions": [SuggestedAction(type="ask", label=LABELS["q_summary"][lang], payload={"text": LABELS["q_summary"][lang]}),
+                            SuggestedAction(type="navigate", label=LABELS["open_profile"][lang], payload={"target": "profile"})]}
 
     def _summary(self, ctx, lang, now) -> dict:
         prof = ctx.profile("conditions", "allergies", "appointments")
@@ -572,7 +650,7 @@ class Orchestrator:
         """True only if nothing health-related or personal could be in the text (safe to show an external model)."""
         return not (conv.find_warning_signs(text)[0] or conv.detect_symptoms(text) or conv.mentions_general_unwell(text)
                     or conv.is_med_change_or_cause_question(text) or self._named_medicine(t, ctx) or re.search(r"\d", t)
-                    or _any(INJECTION, t) or _any(SIDE_EFFECT, t) or hp.detect_profile_intent(t)
+                    or _any(INJECTION, t) or _any(SIDE_EFFECT, t) or hp.detect_profile_intent(t) or mref.find_in_text(text)
                     or re.search(r"medic|tablet|pill|dose|doctor|appointment|allerg|pain|sick|ill\b|health|दवा|गोली|डॉक्टर|बीमार|दर्द|"
                                  r"மருந்து|மாத்திரை|டாக்டர்|மருத்துவ|வலி|நோய்", t) or len(t) > 200)
 
@@ -619,6 +697,8 @@ class Orchestrator:
             return [ask("q_history"), ask("q_next")]
         if intent in (Intent.HEALTH_HISTORY, Intent.APPOINTMENT_INFORMATION):
             return [ask("q_summary"), SuggestedAction(type="navigate", label=LABELS["open_profile"][lang], payload={"target": "profile"})]
+        if intent == Intent.LOG_SYMPTOM and (payload.get("summary") or (payload.get("conversation") or {}).get("summarySaved")):
+            return [ask("q_timeline"), ask("q_summary")]
         if intent == Intent.UNKNOWN:
             return [ask("q_next"), ask("q_appointment"), SuggestedAction(type="start_symptom_check", label=LABELS["start_symptom"][lang])]
         return []

@@ -11,9 +11,10 @@ import main
 import prescriptions as rx
 import schedule
 from main import answer, app
+from pdf_util import NOTE_PDF
 
 IST = ZoneInfo("Asia/Kolkata")
-PDF = b"%PDF-1.4\n% synthetic test document\n%%EOF\n"
+PDF = NOTE_PDF  # valid PDF without medicine lines
 PNG = b"\x89PNG\r\n\x1a\n" + b"\x00" * 32
 JPG = b"\xff\xd8\xff\xe0" + b"\x00" * 32
 TA_BASELINE_NOON = ("வணக்கம் மீனாட்சி அம்மா! இன்று சனிக்கிழமை, உங்கள் அடுத்த மருந்து Metformin 500 mg. அதை மதியம் 1 மணிக்கு (13:00) "
@@ -102,7 +103,7 @@ def test_uploaded_file_stored_safely_and_served_with_safe_headers(client):
 @pytest.mark.parametrize("data,filename,ctype,status", [
     (PDF, "rx.exe", "application/pdf", 415), (PDF, "rx.gif", "image/gif", 415), (PDF, "noextension", "application/pdf", 415),
     (PDF, "rx.pdf", "image/png", 415), (b"hello, not a pdf", "rx.pdf", "application/pdf", 415), (PNG, "rx.jpg", "image/jpeg", 415),
-    (b"", "rx.pdf", "application/pdf", 422), (b"%PDF-" + b"0" * (5 * 1024 * 1024), "big.pdf", "application/pdf", 413),
+    (b"", "rx.pdf", "application/pdf", 422), (b"%PDF-" + b"0" * (10 * 1024 * 1024), "big.pdf", "application/pdf", 413),
 ])
 def test_upload_rejections_store_nothing(client, data, filename, ctype, status):
     r = upload(client, data, filename, ctype)
@@ -212,12 +213,15 @@ def test_conflicting_and_unknown_targets_blocked(client):
     assert sorted(b["code"] for b in d["plan"]["blockers"]) == ["conflict", "no_target"]
 
 
-def test_no_change_update_and_nothing_to_activate_blocked(client):
+def test_no_change_update_is_classified_unchanged_and_nothing_to_activate_blocked(client):
     p = upload(client).json()["prescription"]
     r = client.post(f"/api/prescriptions/{p['id']}/items", json={"action": "update", "targetMedicineId": "metformin", "name": "Metformin",
                                                                   "strength": "500 mg", "time": "13:00", "instruction": "After lunch"}).json()
     r = decide(client, p["id"], r["items"][0]["id"], decision="accepted")
-    assert [b["code"] for b in r["plan"]["blockers"]] == ["no_change"]
+    # Sprint 2: a line identical to the schedule is an "unchanged medication", not an error; it is never applied.
+    assert r["plan"]["classifications"] == [{"itemId": r["items"][0]["id"], "name": "Metformin", "kinds": ["unchanged"]}]
+    assert [u["medicineId"] for u in r["plan"]["confirmedUnchanged"]] == ["metformin"]
+    assert [b["code"] for b in r["plan"]["blockers"]] == ["nothing_to_activate"]
     r = decide(client, p["id"], r["items"][0]["id"], decision="rejected")
     assert [b["code"] for b in r["plan"]["blockers"]] == ["nothing_to_activate"]
 

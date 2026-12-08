@@ -156,9 +156,17 @@ def test_dockerignore_keeps_host_files_and_secrets_out():
         assert entry in frontend
 
 
+def test_pdf_library_is_used_only_by_the_local_extractor():
+    users = [src.name for src in BACKEND.glob("*.py") if re.search(r"^\s*(?:from|import)\s+pypdf\b", src.read_text(), re.M)]
+    assert users == ["documents.py"]
+    text = _read(BACKEND / "documents.py")
+    assert not re.search(r"^(?:from|import)\s+pypdf", text, re.M), "imported lazily, inside the extractor"
+
+
 def test_no_paid_or_network_dependencies():
     reqs = {l.split("==")[0].strip().lower() for l in _read(BACKEND / "requirements.txt").splitlines() if l.strip()}
-    assert reqs == {"fastapi", "uvicorn", "pydantic", "google-genai"}
+    # pypdf (Sprint 2): pure-Python, offline PDF text extraction; no network access.
+    assert reqs == {"fastapi", "uvicorn", "pydantic", "google-genai", "pypdf"}
     pkg = json.loads(_read(FRONTEND / "package.json"))
     assert set(pkg["dependencies"]) == {"react", "react-dom"}
     network = r"(?:import|from)\s+(?:requests|httpx|openai|anthropic|google)\b"

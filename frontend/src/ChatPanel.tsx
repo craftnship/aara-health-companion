@@ -8,7 +8,7 @@ type Props = {
   onRetry: (messageId: string) => void; onReplay: (text: string, lang: string) => void;
 };
 
-function RecordCard({ r, s, formatTime }: { r: ChatRecord; s: ReturnType<typeof chatStrings>; formatTime: (c: string) => string }) {
+function RecordCard({ r, s, formatTime, language }: { r: ChatRecord; s: ReturnType<typeof chatStrings>; formatTime: (c: string) => string; language: string }) {
   if (r.type === 'medication') {
     const pc = r.details.verification === 'patient_confirmed';
     return <div className="refCard med" aria-label={`${s.medicine}: ${r.label}`}>
@@ -22,6 +22,20 @@ function RecordCard({ r, s, formatTime }: { r: ChatRecord; s: ReturnType<typeof 
   if (r.type === 'appointment') return <div className="refCard"><span className="refKind">📅 {s.appointment}</span><strong>{r.label}</strong></div>;
   if (r.type === 'concern') return <div className="refCard saved"><span className="refKind">📝 {s.saved}</span><span>{r.label}</span></div>;
   if (r.type === 'prescription') return <div className="refCard"><span className="refKind">📄 {s.prescription}</span><strong>{r.label}</strong></div>;
+  if (r.type === 'medicine_reference') {
+    const d = r.details;
+    const url = d.url && /^https:\/\/dailymed\.nlm\.nih\.gov\//.test(d.url) ? d.url : null;   // only the curated source domain is linked
+    return <div className="refCard reference" aria-label={`${s.reference}: ${d.medicine ?? ''}`}>
+      <span className="refKind">📚 {s.reference}</span><strong>{d.medicine}</strong>
+      <small>{r.label}{d.revised ? ` · ${s.revised} ${d.revised}` : ''}</small>
+      <small className="muted">{d.market}{d.formulationNote ? ` ${d.formulationNote}` : ''}</small>
+      {d.reactions && <div lang="en"><span className="muted">{s.reactions}:</span> {d.reactions}</div>}
+      {d.warnings && <details lang="en"><summary>{s.warnings}</summary><ul>{d.warnings.split('; ').map(w => <li key={w}>{w}</li>)}</ul></details>}
+      {language !== 'en-IN' && <small className="muted">{s.asPublished}</small>}
+      {url && <a href={url} target="_blank" rel="noopener noreferrer">{s.openSource} ↗</a>}
+      <small className="refNote">{s.notAboutYou}</small>
+    </div>;
+  }
   return null;
 }
 
@@ -59,8 +73,8 @@ export function ChatPanel(p: Props) {
         <span className="who">Aara{m.responseType === 'urgent' ? ` · ${s.urgent}` : m.responseType === 'refusal' ? ` · ${s.refusal}` : ''}</span>
         <p lang={m.language}>{m.text}</p>
         <button className="replayTurn" onClick={() => p.onReplay(m.speech || m.text, m.language)} aria-label={s.replay}>▶</button>
-        {(m.records ?? []).some(r => ['medication', 'appointment', 'concern', 'prescription'].includes(r.type)) &&
-          <div className="refCards">{(m.records ?? []).map(r => <RecordCard key={`${r.type}:${r.id}`} r={r} s={s} formatTime={p.formatTime} />)}</div>}
+        {(m.records ?? []).some(r => ['medication', 'appointment', 'concern', 'prescription', 'medicine_reference'].includes(r.type)) &&
+          <div className="refCards">{(m.records ?? []).map(r => <RecordCard key={`${r.type}:${r.id}`} r={r} s={s} formatTime={p.formatTime} language={p.language} />)}</div>}
         {m.summaryText && <div className="summaryCard"><div className="label">{s.summaryTitle}</div><pre>{m.summaryText}</pre></div>}
         {actions.length > 0 && <div className="followUps">{m.responseType === 'clarification' && <span className="muted">{s.chooseOne}</span>}
           {actions.map(a => actionButton(a, m))}</div>}

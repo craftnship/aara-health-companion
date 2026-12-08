@@ -35,3 +35,7 @@ venv/
 
 # Vercel CLI working state (vercel link / vercel dev)
 .vercel/
+
+# Browser regression tests: local virtualenv and generated evidence
+e2e/.venv/
+e2e/evidence/
