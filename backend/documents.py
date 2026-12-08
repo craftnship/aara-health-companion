@@ -8,12 +8,18 @@ lines by hand. Handwritten or scanned prescriptions are NOT recognised.
 
 Resource limits: page count, extracted characters and wall-clock time are bounded. pypdf runs in a worker thread
 with a timeout; a document that exceeds the limits is reported as failed rather than partially trusted.
+
+Concurrency (Sprint 3): at most MAX_CONCURRENT parses run at once. A timed-out parse is abandoned, not killed, so it
+keeps its slot until the thread actually finishes; further requests are refused (DocumentBusy) instead of piling up
+threads. LIMITATION: a hard per-document worker-PROCESS timeout is still required before any real-patient document
+processing is enabled; the thread-based timeout here is acceptable only for the synthetic demonstration.
 """
 from __future__ import annotations
 
 import io
 import logging
 import os
+import threading
 from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeout
 from dataclasses import dataclass, field
 from typing import Optional
@@ -22,6 +28,12 @@ logger = logging.getLogger("uvicorn.error")
 
 MAX_PAGES = 10
 MAX_CHARS = 40_000
+MAX_CONCURRENT = 2
+_SLOTS = threading.BoundedSemaphore(MAX_CONCURRENT)
+
+
+class DocumentBusy(Exception):
+    """Too many documents are being read right now; the caller should ask the user to retry shortly."""
 # Extraction statuses (stored on the prescription).
 UPLOADED, PROCESSING, EXTRACTED, NEEDS_MANUAL, FAILED, CONFIRMED = (
     "uploaded", "processing", "extracted", "requires_manual_review", "extraction_failed", "confirmed")
@@ -103,9 +115,18 @@ class PdfTextExtractor(DocumentExtractor):
                                         message="This PDF has no readable text (it may be a scan). Please type the lines in yourself.")
             return ExtractionResult(EXTRACTED, pages=pages, page_count=count, method=self.name)
 
+        if not _SLOTS.acquire(blocking=False):
+            raise DocumentBusy()
+
+        def guarded() -> ExtractionResult:
+            try:
+                return work()
+            finally:
+                _SLOTS.release()       # released when the parse really ends, even if the request already timed out
+
         pool = ThreadPoolExecutor(max_workers=1)
         try:
-            return pool.submit(work).result(timeout=timeout_seconds())
+            return pool.submit(guarded).result(timeout=timeout_seconds())
         except FutureTimeout:
             logger.warning("PDF extraction timed out")
             return ExtractionResult(FAILED, reason="timeout", message="Reading this PDF took too long. Please type the lines in yourself.")

@@ -10,7 +10,7 @@ import { DETAIL_KEYS, eventLabel, extractedHint, extractionMessage, kindLabels, 
 import { formatIsoDate } from './profileUi';
 
 type ActiveMed = { id: string; name: string; strength: string; time: string };
-type Props = { language: Lang; onScheduleChanged: () => void; onOpenToday: () => void; uploadsEnabled?: boolean };
+type Props = { language: Lang; onScheduleChanged: () => void; onOpenToday: () => void; uploadsEnabled?: boolean; onSpeak?: (text: string, lang: string) => void };
 type Dialog = null | 'activate' | 'reject' | 'reset';
 const EDIT_FIELDS = ['name', 'strength', 'time', 'instruction', 'dose', 'frequency', 'duration'] as const;
 
@@ -31,7 +31,7 @@ function ValueLine({ v, s }: { v: Values; s: RxStrings }) {
   return <span>{part(v.name)} · {part(v.strength)} · {part(v.time)} · {part(v.instruction)}{v.dose ? ` · ${v.dose}` : ''}{v.frequency ? ` · ${v.frequency}` : ''}</span>;
 }
 
-export function PrescriptionScreen({ language, onScheduleChanged, onOpenToday, uploadsEnabled = true }: Props) {
+export function PrescriptionScreen({ language, onScheduleChanged, onOpenToday, uploadsEnabled = true, onSpeak }: Props) {
   const s = rxStrings(language);
   const r2 = reviewStrings(language);
   const [list, setList] = useState<Prescription[] | null>(null);
@@ -48,6 +48,7 @@ export function PrescriptionScreen({ language, onScheduleChanged, onOpenToday, u
   const [meta, setMeta] = useState({ prescribedDate: '', clinicianName: '', clinicianRegistration: '' });
   const [editing, setEditing] = useState<string | null>(null);
   const [form, setForm] = useState<Record<string, string>>({});
+  const [readout, setReadout] = useState('');
   const dialogRef = useRef<HTMLDivElement | null>(null);
   const closeDialog = () => { setDialog(null); setAck(false); setClinicianAck(false); };
   useDialog(dialogRef, dialog !== null, closeDialog);
@@ -60,7 +61,7 @@ export function PrescriptionScreen({ language, onScheduleChanged, onOpenToday, u
     setError(''); setBusy(true);
     try { await fn(); } catch (e) { setError((e as { status?: number }).status === 409 ? s.stale : s.errorGeneric); } finally { setBusy(false); }
   };
-  const open = (id: string) => run(async () => { setNotice(''); setEditing(null); setCurrent(await call<Prescription>(`/api/prescriptions/${id}`)); });
+  const open = (id: string) => run(async () => { setNotice(''); setEditing(null); setReadout(''); setCurrent(await call<Prescription>(`/api/prescriptions/${id}`)); });
   const refreshCurrent = async () => { if (current) setCurrent(await call<Prescription>(`/api/prescriptions/${current.id}`)); };
 
   // The bundled synthetic PDF goes through the same server-side reading and review pipeline as an upload.
@@ -106,6 +107,12 @@ export function PrescriptionScreen({ language, onScheduleChanged, onOpenToday, u
     setDialog(null); setCurrent(null); setNotice(''); await loadList(); await loadMeds(); onScheduleChanged();
   });
 
+  // Spoken assistance (Sprint 3): read-only text from the server, shown on screen and spoken. Never confirms anything.
+  const readAloud = (kind: 'read' | 'changes' | 'fields') => run(async () => {
+    const d = await call<{ text: string }>(`/api/prescriptions/${current!.id}/readout?language=${encodeURIComponent(language)}&kind=${kind}`);
+    setReadout(d.text);
+    onSpeak?.(d.text, language);
+  });
   const medName = (id: string | null) => meds.find(m => m.id === id)?.name ?? id ?? '—';
   const fieldLabel = (k: string) => (k in s.fields ? s.fields[k as keyof RxStrings['fields']] : r2.fields[k as keyof ReviewStrings['fields']]);
 
@@ -178,6 +185,15 @@ export function PrescriptionScreen({ language, onScheduleChanged, onOpenToday, u
       <p className="rxHelp">{s.verificationHelp}</p>
     </section>
     {notice && <div className="savedNote" role="status">{notice} <button className="smallButton" onClick={onOpenToday}>→</button></div>}
+    <section className="card rxListen" aria-labelledby="rx-listen-title"><h3 id="rx-listen-title">{r2.readAloudTitle}</h3>
+      <div className="editActions">
+        <button disabled={busy} onClick={() => void readAloud('read')}>{r2.readAloud}</button>
+        <button disabled={busy} onClick={() => void readAloud('changes')}>{r2.readChanges}</button>
+        <button disabled={busy} onClick={() => void readAloud('fields')}>{r2.readFields}</button>
+      </div>
+      <p className="muted"><small>{r2.voiceCannotConfirm}</small></p>
+      {readout && <p className="rxReadout" role="status" lang={language}>{readout}</p>}
+    </section>
 
     <section className="card"><h3>{s.reviewTitle}</h3>
       {rx.extraction?.status === 'extracted' && rx.status === 'draft' && <p className="rxExtractionNote">{r2.extractedNotice}</p>}

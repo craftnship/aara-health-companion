@@ -21,6 +21,7 @@ export type ReviewStrings = {
   documentText: string; openDocument: string; page: (n: number) => string; extractedValue: (v: string) => string;
   correctedBadge: string; fromDocument: string; sameAsSchedule: string; reviewHistory: string; events: Record<string, string>;
   newlyRecorded: string; recordedChanges: string; noChangesRecorded: string; extractedNotice: string;
+  readAloud: string; readChanges: string; readFields: string; readAloudTitle: string; voiceCannotConfirm: string;
 };
 
 const en: ReviewStrings = {
@@ -53,7 +54,7 @@ const en: ReviewStrings = {
   events: { created: 'Added', extraction: 'Document read', line_accepted: 'Line accepted', line_rejected: 'Line rejected', line_pending: 'Decision undone',
     line_corrected: 'Line corrected', line_added: 'Line typed in', details_edited: 'Details edited', activated: 'Changes confirmed and applied', rejected: 'Prescription rejected' },
   newlyRecorded: 'Recorded for the first time', recordedChanges: 'Recorded changes', noChangesRecorded: 'No changes recorded',
-  extractedNotice: 'What Aara read is only a suggestion. Compare each line with the original document before accepting it.',
+  extractedNotice: 'What Aara read is only a suggestion. Compare each line with the original document before accepting it.', readAloud: '🔊 Read this prescription', readChanges: '🔊 What has changed?', readFields: '🔊 What needs review?', readAloudTitle: 'Listen to this prescription', voiceCannotConfirm: 'Listening never confirms anything. Use the buttons to accept, reject or confirm.',
 };
 
 const hi: ReviewStrings = {
@@ -85,7 +86,7 @@ const hi: ReviewStrings = {
   events: { created: 'जोड़ा गया', extraction: 'दस्तावेज़ पढ़ा गया', line_accepted: 'लाइन स्वीकार', line_rejected: 'लाइन अस्वीकार', line_pending: 'फ़ैसला वापस लिया',
     line_corrected: 'लाइन सुधारी गई', line_added: 'लाइन ख़ुद लिखी', details_edited: 'विवरण बदले', activated: 'बदलावों की पुष्टि करके लागू किए', rejected: 'पर्चा अस्वीकार' },
   newlyRecorded: 'पहली बार दर्ज', recordedChanges: 'दर्ज बदलाव', noChangesRecorded: 'कोई बदलाव दर्ज नहीं',
-  extractedNotice: 'आरा ने जो पढ़ा, वह सिर्फ़ सुझाव है। स्वीकार करने से पहले हर लाइन को मूल दस्तावेज़ से मिलाइए।',
+  extractedNotice: 'आरा ने जो पढ़ा, वह सिर्फ़ सुझाव है। स्वीकार करने से पहले हर लाइन को मूल दस्तावेज़ से मिलाइए।', readAloud: '🔊 यह पर्चा सुनाइए', readChanges: '🔊 क्या बदला है?', readFields: '🔊 क्या जाँचना बाक़ी है?', readAloudTitle: 'यह पर्चा सुनें', voiceCannotConfirm: 'सुनने से किसी चीज़ की पुष्टि नहीं होती। स्वीकार, अस्वीकार या पुष्टि के लिए बटन इस्तेमाल कीजिए।',
 };
 
 const ta: ReviewStrings = {
@@ -119,7 +120,7 @@ const ta: ReviewStrings = {
     line_pending: 'முடிவு திரும்பப் பெறப்பட்டது', line_corrected: 'வரி திருத்தப்பட்டது', line_added: 'வரி உள்ளிடப்பட்டது', details_edited: 'விவரங்கள் திருத்தப்பட்டன',
     activated: 'மாற்றங்கள் உறுதிப்படுத்தப்பட்டுப் பயன்படுத்தப்பட்டன', rejected: 'மருந்துச்சீட்டு நிராகரிக்கப்பட்டது' },
   newlyRecorded: 'முதல் முறையாகப் பதிவு', recordedChanges: 'பதிவான மாற்றங்கள்', noChangesRecorded: 'மாற்றங்கள் பதிவாகவில்லை',
-  extractedNotice: 'ஆரா படித்தது ஒரு பரிந்துரை மட்டுமே. ஏற்கும் முன் ஒவ்வொரு வரியையும் மூல ஆவணத்துடன் ஒப்பிடுங்கள்.',
+  extractedNotice: 'ஆரா படித்தது ஒரு பரிந்துரை மட்டுமே. ஏற்கும் முன் ஒவ்வொரு வரியையும் மூல ஆவணத்துடன் ஒப்பிடுங்கள்.', readAloud: '🔊 இந்த மருந்துச்சீட்டைப் படி', readChanges: '🔊 என்ன மாற்றம்?', readFields: '🔊 எதைச் சரிபார்க்க வேண்டும்?', readAloudTitle: 'இந்த மருந்துச்சீட்டைக் கேளுங்கள்', voiceCannotConfirm: 'கேட்பதால் எதுவும் உறுதிப்படுத்தப்படாது. ஏற்க, நிராகரிக்க அல்லது உறுதிப்படுத்த பொத்தான்களைப் பயன்படுத்துங்கள்.',
 };
 
 export const REVIEW_STRINGS: Record<Lang, ReviewStrings> = { 'en-IN': en, 'hi-IN': hi, 'ta-IN': ta };

@@ -77,12 +77,13 @@ test('speakAll replays identically when called twice', async () => {
   assert.deepEqual(f.spoken.map(u => u.text), first);
 });
 
-test('speakAll reports a missing voice but still speaks', async () => {
+test('speakAll reports a missing voice and does not read the text with an unrelated voice (Sprint 3)', async () => {
   const f = fakeSynth([{ lang: 'en-US', name: 'en' }]);
   let missing = false;
-  await speakAll({ synth: f.synth, createUtterance: f.createUtterance, text: 'வணக்கம்.', lang: 'ta-IN', onMissingVoice: () => { missing = true; } });
+  const u = await speakAll({ synth: f.synth, createUtterance: f.createUtterance, text: 'வணக்கம்.', lang: 'ta-IN', onMissingVoice: () => { missing = true; } });
   assert.ok(missing);
-  assert.equal(f.spoken.length, 1);
+  assert.equal(f.spoken.length, 0, 'Tamil text is not spoken with an English voice; it stays on screen');
+  assert.deepEqual(u, []);
 });
 
 test('speakAll ignores interruption errors from cancel()', async () => {

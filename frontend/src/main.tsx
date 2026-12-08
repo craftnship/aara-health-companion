@@ -1,7 +1,11 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import './style.css';
-import { speakAll, type UtteranceLike } from './speech';
+import { RATE_DEFAULT, clampRate, speakAll, type UtteranceLike } from './speech';
+import { VoiceMode } from './VoiceMode';
+import { VoiceSession, type VoiceReply, type VoiceSnapshot } from './voiceSession';
+import { DESTINATIONS, isDestination, localCommand } from './voiceCommands';
+import { voiceStrings } from './voiceUi';
 import { deploymentInfo, optionalFeatureNotes } from './features';
 import { classifySpeechError, isSilentSpeechError, speechDiagnostic, speechEnvironment } from './speechErrors';
 import { ProfileScreen } from './ProfileScreen';
@@ -51,6 +55,15 @@ function App(){
  const [optionalNotes,setOptionalNotes]=useState<string[]>([]);
  // Hosted public demo (e.g. Vercel): per-visitor temporary data and no uploads; reported by the server.
  const [deployment,setDeployment]=useState({hostedDemo:false,uploadsEnabled:true});
+ // Voice Mode (Sprint 3): an explicit, half-duplex voice session. The text chat stays available at all times.
+ const [voiceOpen,setVoiceOpen]=useState(false);
+ const [voiceSnap,setVoiceSnap]=useState<VoiceSnapshot|null>(null);
+ const voiceRef=useRef<VoiceSession|null>(null);
+ const [rate,setRate]=useState(()=>{try{return clampRate(localStorage.getItem('aara.speechRate')??RATE_DEFAULT);}catch{return RATE_DEFAULT;}});
+ const rateRef=useRef(rate);rateRef.current=rate;
+ const languageRef=useRef(language);languageRef.current=language;
+ const [navigatedTo,setNavigatedTo]=useState<string|null>(null);
+ const [pendingSection,setPendingSection]=useState<string|null>(null);
  const refresh=async()=>{
   const r=await fetch('/api/medications');if(!r.ok)throw new Error('Unable to load patient');
   const data:MedicinesResponse=await r.json();setRecord(data);
@@ -65,6 +78,21 @@ function App(){
   if(saved)fetch(`/api/chat/${saved}`).then(r=>r.ok?r.json():null).then(d=>{if(d){const restored=restoreChat(d);chatRef.current=restored;setChat(restored);}else storeChatId(null);}).catch(()=>{});
   return ()=>window.speechSynthesis?.cancel();
  },[]);
+ // Never keep listening in the background: a hidden tab pauses, leaving the page ends the voice session.
+ useEffect(()=>{
+  const onVis=()=>voiceRef.current?.visibilityChanged(document.hidden);
+  const onHide=()=>voiceRef.current?.end();
+  document.addEventListener('visibilitychange',onVis);window.addEventListener('pagehide',onHide);
+  return ()=>{document.removeEventListener('visibilitychange',onVis);window.removeEventListener('pagehide',onHide);voiceRef.current?.end();};
+ },[]);
+ // Leaving the Today screen (where Voice Mode lives) ends the voice session; the conversation itself is kept.
+ useEffect(()=>{if(screen!=='today')voiceRef.current?.end();},[screen]);
+ useEffect(()=>{
+  if(!pendingSection)return;
+  const el=document.getElementById(pendingSection);
+  if(el){el.scrollIntoView?.({block:'start'});(el as HTMLElement).focus?.();}
+  setPendingSection(null);
+ },[pendingSection,screen]);
 
  const stopSpeaking=()=>{window.speechSynthesis?.cancel();utterancesRef.current=[];setSpeaking(false);};
  // Speak the complete answer, always in the language the answer was given in.
@@ -74,14 +102,14 @@ function App(){
   utterancesRef.current=await speakAll({
    synth:window.speechSynthesis as never,
    createUtterance:t=>new SpeechSynthesisUtterance(t) as never,
-   text,lang,
-   onMissingVoice:()=>setError(strings(lang).noVoice),
+   text,lang,rate:rateRef.current,
+   onMissingVoice:()=>{setError(strings(lang).noVoice);setSpeaking(false);},
    onError:e=>{setError(strings(lang).speechError(e));setSpeaking(false);},
    onDone:()=>{utterancesRef.current=[];setSpeaking(false);},
   });
  };
  // Send one Ask Aara turn (a message or an allowlisted action). Typing always works, even if voice fails.
- const send=async(body:ChatBody,started=false)=>{
+ const send=async(body:ChatBody,started=false,speakReply=true):Promise<ChatResponse|null>=>{
   setError('');setBusy(true);
   if(!started)setChat(c=>{const next=startRequest(c,body);chatRef.current=next;return next;});
   try{
@@ -90,10 +118,49 @@ function App(){
    const data:ChatResponse=await r.json();
    storeChatId(data.conversation_id);
    setChat(c=>{const next=applyResponse(c,data,body.action);chatRef.current=next;return next;});
-   if(data.response_type!=='error')void speak(data.speech||data.answer,data.language||language);
-  }catch{setChat(c=>{const next=failRequest(c,body,'');chatRef.current=next;return next;});}
+   if(speakReply&&data.response_type!=='error')void speak(data.speech||data.answer,data.language||language);
+   return data;
+  }catch{setChat(c=>{const next=failRequest(c,body,'');chatRef.current=next;return next;});return null;}
   finally{setBusy(false);}
  };
+ // ---- Voice Mode wiring: browser APIs are injected into the session controller (see voiceSession.ts).
+ const voiceSession=()=>{
+  if(voiceRef.current)return voiceRef.current;
+  const w=window as SpeechWindow;const Speech=w.SpeechRecognition||w.webkitSpeechRecognition;
+  const session=new VoiceSession({
+   createRecognition:Speech?()=>new Speech() as never:null,
+   speak:('speechSynthesis' in window)?(text,lang,cb)=>{
+    setSpeaking(true);
+    void speakAll({synth:window.speechSynthesis as never,createUtterance:t=>new SpeechSynthesisUtterance(t) as never,text,lang,rate:rateRef.current,
+     onMissingVoice:()=>{setSpeaking(false);cb.onNoVoice();},
+     onError:e=>{setSpeaking(false);cb.onError(e);},
+     onDone:()=>{utterancesRef.current=[];setSpeaking(false);cb.onDone();},
+    }).then(u=>{utterancesRef.current=u;});
+   }:null,
+   cancelSpeech:()=>{window.speechSynthesis?.cancel();utterancesRef.current=[];setSpeaking(false);},
+   send:async text=>{
+    const data=await send(chatBody(chatRef.current.conversationId,languageRef.current,text),false,false);
+    return data?{text:data.answer,speech:data.speech||data.answer,language:data.language||languageRef.current,responseType:data.response_type,safetyLevel:data.safety_level} as VoiceReply:null;
+   },
+   localCommand,
+   onCommand:cmd=>{
+    if(cmd.kind==='typing'){setVoiceOpen(false);setTimeout(()=>questionInputRef.current?.focus(),0);return;}
+    if(cmd.kind==='navigate'&&isDestination(cmd.destination)){
+     const dest=DESTINATIONS[cmd.destination];
+     setNavigatedTo(voiceStrings(languageRef.current).destinations[cmd.destination]);
+     setScreen(dest.screen);setPendingSection(dest.section);
+    }
+   },
+   onChange:snap=>setVoiceSnap(snap),
+   setTimer:(fn,ms)=>window.setTimeout(fn,ms),
+   clearTimer:id=>window.clearTimeout(id as number),
+  },languageRef.current);
+  voiceRef.current=session;
+  return session;
+ };
+ const openVoice=()=>{stoppedByUserRef.current=true;recognition?.stop();setListening(false);setNavigatedTo(null);const s=voiceSession();setVoiceSnap(s.snapshot);setVoiceOpen(true);};
+ const startVoice=()=>{setNavigatedTo(null);setError('');voiceSession().start();};
+ const closeVoice=()=>{voiceRef.current?.end();setVoiceOpen(false);};
  const ask=async(value=question)=>{
   if(!value.trim())return;
   setQuestion('');
@@ -110,6 +177,7 @@ function App(){
    if(id)await fetch(`/api/chat/${id}/reset`,{method:'POST'});
   }catch{/* nothing to reset if the server is unreachable */}
   storeChatId(null);chatRef.current=emptyChat;setChat(emptyChat);
+  voiceRef.current?.reset();
  };
  const active=symptomActive(chat);
  // Switching language keeps the patient record, schedule and conversation; it only changes how Aara listens and speaks.
@@ -117,6 +185,7 @@ function App(){
   if(lang===language)return;
   stopSpeaking();recognition?.stop();setListening(false);setError('');
   setLanguage(lang);storeLanguage(lang);
+  voiceRef.current?.setLanguage(lang);
   try{const r=await fetch('/api/patient/preferences',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({language:lang})});if(!r.ok)throw Error();}
   catch{setError(strings(lang).preferenceNotSaved);}
  };
@@ -149,14 +218,21 @@ function App(){
   <div className="demo">{t.demoBanner}</div>
   {deployment.hostedDemo&&<div className="publicDemo" role="note">{t.publicDemo}</div>}
   <nav className="screens" aria-label="Aara">{(['today','prescriptions','profile'] as const).map(s=><button key={s} aria-current={screen===s?'page':undefined} className={screen===s?'selected':''} onClick={()=>setScreen(s)}>{s==='today'?p.navToday:s==='prescriptions'?rxs.nav:p.navProfile}</button>)}</nav>
-  {screen==='prescriptions'?<PrescriptionScreen language={language} onScheduleChanged={()=>{refresh().catch(e=>setError(String(e)));}} onOpenToday={()=>setScreen('today')} uploadsEnabled={deployment.uploadsEnabled}/>
+  {screen==='prescriptions'?<PrescriptionScreen language={language} onScheduleChanged={()=>{refresh().catch(e=>setError(String(e)));}} onOpenToday={()=>setScreen('today')} uploadsEnabled={deployment.uploadsEnabled} onSpeak={(text,lang)=>void speak(text,lang)}/>
   :screen==='profile'?<ProfileScreen language={language} conversationActive={active} onBackToConversation={()=>setScreen('today')} onSaved={d=>setNextAppointment(d.nextAppointment)}/>:<>
   <section className="intro"><p className="eyebrow">{t.eyebrow}</p><h1>{t.greeting(patientName(record?.patient,language))}</h1><p>{t.introSub}</p></section>
-  <section className="voice card">
+  <section className="voice card" id="ask-aara" tabIndex={-1}>
     <div className="label">{t.assistantLabel}</div><h2>{t.askHeading}</h2>
     <p>{t.askSub}</p>
     <div className="language" role="radiogroup" aria-label={t.languageLabel}>{LANGUAGES.map(l=><button key={l.code} role="radio" aria-checked={language===l.code} lang={l.code} className={language===l.code?'selected':''} onClick={()=>void changeLanguage(l.code)}>{l.label}</button>)}</div>
-    <button className="mic" onClick={()=>{if(listening){stoppedByUserRef.current=true;recognition?.stop();setListening(false);}else startListening();}} aria-label={listening?t.stopListening:t.tapToSpeak}>{listening?t.stopListening:t.tapToSpeak}</button>
+    {!voiceOpen&&<button className="mic" onClick={()=>{if(listening){stoppedByUserRef.current=true;recognition?.stop();setListening(false);}else startListening();}} aria-label={listening?t.stopListening:t.tapToSpeak}>{listening?t.stopListening:t.tapToSpeak}</button>}
+    {!voiceOpen&&<button className="voiceOpen" onClick={openVoice}>{voiceStrings(language).open}</button>}
+    {voiceOpen&&voiceSnap&&<VoiceMode language={language} snapshot={voiceSnap} rate={rate} navigatedTo={navigatedTo}
+     onStart={startVoice} onContinue={()=>{setNavigatedTo(null);voiceRef.current?.resume();}} onEnd={closeVoice}
+     onStopSpeaking={()=>voiceRef.current?.stopSpeaking()} onReplay={()=>voiceRef.current?.replay()}
+     onTyping={()=>{closeVoice();setTimeout(()=>questionInputRef.current?.focus(),0);}}
+     onHistory={()=>document.querySelector('.askChat')?.scrollIntoView?.({block:'start'})}
+     onRate={r=>{const v=clampRate(r);setRate(v);try{localStorage.setItem('aara.speechRate',String(v));}catch{/* storage blocked */}}}/>}
     <p className="hint">{listening?t.listening:active?t.waiting:t.tryHint}</p>
     <form onSubmit={e=>{e.preventDefault();void ask();}}><input ref={questionInputRef} value={question} onChange={e=>setQuestion(e.target.value)} placeholder={active?t.placeholderAnswer:t.placeholderQuestion} aria-label={t.placeholderQuestion}/><button disabled={busy||!question.trim()} type="submit">{busy?t.thinking:active?t.answer:t.ask}</button></form>
     <div className="convControls">
@@ -165,7 +241,7 @@ function App(){
      {active&&<button onClick={()=>chatAction('cancel_symptom_check')} disabled={busy}>{t.cancel}</button>}
      {active&&<button onClick={()=>chatAction('save_symptom_summary')} disabled={busy}>{chat.symptom?.conversation?.summarySaved?t.updateSummary:t.saveSummary}</button>}
      {chat.messages.length>0&&<button className="ghost" onClick={()=>void newConversation()} disabled={busy}>{cs.newConversation}</button>}
-     {speaking&&<button className="ghost" onClick={stopSpeaking}>{t.stopSpeaking}</button>}
+     {speaking&&!voiceOpen&&<button className="ghost" onClick={stopSpeaking}>{t.stopSpeaking}</button>}
     </div>
     <ChatPanel language={language} messages={chat.messages} busy={busy} youLabel={t.you} formatTime={formatTime}
      onAsk={text=>void ask(text)} onAction={(a,id)=>chatAction(a,id)}
@@ -175,7 +251,7 @@ function App(){
     {active&&<p className="chatNote">{t.chatNote}</p>}
   </section>
   {error&&<div className="error" role="alert">{error}</div>}
-  <section><div className="sectionTitle"><h2>{t.scheduleTitle}</h2><span>{t.verifiedSample}</span></div>
+  <section id="medication-schedule" tabIndex={-1}><div className="sectionTitle"><h2>{t.scheduleTitle}</h2><span>{t.verifiedSample}</span></div>
    <div className="medList">{record?.medications.map(m=><div className="med card" key={m.id}><div className="time">{formatTime(m.time)}</div><div className="medBody"><strong>{m.name} {m.strength}</strong><small>{instructionFor(m,language)||rxs.notRecorded}</small><span className={'chip rx-'+(m.verification==='patient_confirmed'?'patient_confirmed':'verified')}>{medSourceLabel(m.verification,rxs)}</span><span className={'status '+(m.confirmed_at?'taken':'')}>{m.confirmed_at?t.patientConfirmed:t.awaitingConfirmation}</span></div>{!m.confirmed_at&&<button className="smallButton" onClick={()=>setConfirmation(m.id)}>{t.iTookThis}</button>}</div>)}</div>
   </section>
   <section className="care card"><div className="label">{t.followUpLabel}</div>

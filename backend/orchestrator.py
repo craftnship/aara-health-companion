@@ -27,6 +27,9 @@ import chronology
 import conversation as conv
 import health_profile as hp
 import medicine_reference as mref
+import prescriptions as rx
+import rx_readout
+import voice_phrases as vp
 from patient_context import PatientContextService
 
 logger = logging.getLogger("aara.chat")
@@ -44,6 +47,7 @@ class Intent(str, Enum):
     LOG_SYMPTOM = "LOG_SYMPTOM"
     MEDICINE_INFORMATION = "MEDICINE_INFORMATION"
     PREPARE_SUMMARY = "PREPARE_SUMMARY"
+    PRESCRIPTION_REVIEW = "PRESCRIPTION_REVIEW"
     URGENT_CONCERN = "URGENT_CONCERN"
     UNKNOWN = "UNKNOWN"
 
@@ -180,7 +184,7 @@ GREETINGS = {"hi", "hello", "hey", "hello aara", "hi aara", "good morning", "goo
 NAV_WORDS = {"prescriptions": [r"\bprescriptions?\b", r"पर्चे", r"पर्चा", r"மருந்துச்சீட்டு"],
              "profile": [r"\b(?:health\s+)?profile\b", r"प्रोफाइल", r"சுயவிவரம்"],
              "today": [r"\btoday\s+(?:screen|page|tab)\b", r"\bhome\s*(?:screen|page)?\b", r"होम", r"முகப்பு"]}
-NAV_VERBS = [r"\b(?:open|go\s+to|show\s+me|take\s+me\s+to|switch\s+to|navigate\s+to)\b", r"खोल", r"दिखा", r"पर\s*जा", r"திற", r"காட்டு", r"செல்"]
+NAV_VERBS = [r"\b(?:open|go\s+to|show\s+me|take\s+me\s+to|switch\s+to|navigate\s+to)\b", *vp.NAV_VERBS_EXTRA, r"खोल", r"दिखा", r"पर\s*जा", r"திற", r"காட்டு", r"செல்"]
 ORDINALS = {0: [r"^1$", r"\bfirst\b", r"முதல்", r"पहल"], 1: [r"^2$", r"\bsecond\b", r"இரண்டா", r"दूसर"], 2: [r"^3$", r"\bthird\b", r"மூன்றா", r"तीसर"]}
 
 
@@ -217,6 +221,11 @@ TEXT = {
         "en": "Here is published general information about {name}, from the US FDA label on DailyMed ({label}, revised {revised}). Commonly reported adverse reactions include: {reactions}. The label also has important warnings — see the source card below. This is general information, not a statement about you: it cannot show whether {name} caused any symptom, and a reaction that isn't listed doesn't mean a medicine is safe for you. Please don't stop or change {name} on your own; talk to your clinician. If you feel very unwell, seek medical help now. Shall I save your question for your clinician to review?",
         "hi": "{name} के बारे में यह प्रकाशित सामान्य जानकारी DailyMed पर अमेरिकी FDA लेबल ({label}, संशोधन {revised}) से है। आम तौर पर बताए गए दुष्प्रभाव (लेबल में अंग्रेज़ी में जैसे प्रकाशित): {reactions}। लेबल में ज़रूरी चेतावनियाँ भी हैं — नीचे स्रोत कार्ड देखिए। यह सामान्य जानकारी है, आपके बारे में नहीं: इससे पता नहीं चलता कि आपका कोई लक्षण {name} से हुआ, और किसी असर का सूची में न होना यह नहीं बताता कि दवा आपके लिए सुरक्षित है। {name} अपने आप बंद या बदलिए मत; अपने डॉक्टर से बात कीजिए। बहुत तबीयत ख़राब लगे तो तुरंत मेडिकल मदद लीजिए। क्या मैं आपका सवाल डॉक्टर की समीक्षा के लिए सेव कर दूँ?",
         "ta": "{name} பற்றிய இந்த வெளியிடப்பட்ட பொதுத் தகவல் DailyMed-இல் உள்ள அமெரிக்க FDA லேபிளிலிருந்து ({label}, திருத்தம் {revised}). பொதுவாகப் பதிவான பக்க விளைவுகள் (லேபிளில் ஆங்கிலத்தில் வெளியிடப்பட்டபடி): {reactions}. லேபிளில் முக்கிய எச்சரிக்கைகளும் உள்ளன — கீழே உள்ள மூல அட்டையைப் பாருங்கள். இது உங்களைப் பற்றியது அல்ல, பொதுவான தகவல்: உங்கள் அறிகுறி {name} காரணமாக வந்ததா என்பதை இது காட்டாது; பட்டியலில் இல்லாதது மருந்து உங்களுக்குப் பாதுகாப்பானது என்று பொருளல்ல. {name}-ஐ நீங்களாக நிறுத்தவோ மாற்றவோ வேண்டாம்; உங்கள் மருத்துவரிடம் பேசுங்கள். மிகவும் உடல்நலம் சரியில்லை என்றால் உடனே மருத்துவ உதவி நாடுங்கள். உங்கள் கேள்வியை மருத்துவர் பார்ப்பதற்காகச் சேமிக்கட்டுமா?",
+    },
+    "reference_conditional": {
+        "en": "Your record does not confirm the exact form of your {name}. The label below is for {form}, so treat it as conditional information about that product only.",
+        "hi": "आपके रिकॉर्ड से आपकी {name} का सटीक रूप पक्का नहीं होता। नीचे का लेबल {form} के लिए है, इसलिए इसे सिर्फ़ उसी उत्पाद की शर्त वाली जानकारी मानिए।",
+        "ta": "உங்கள் பதிவு உங்கள் {name}-இன் சரியான வடிவத்தை உறுதிப்படுத்தவில்லை. கீழே உள்ள லேபிள் {form}-க்கானது; அதை அந்தத் தயாரிப்பு பற்றிய நிபந்தனைத் தகவலாக மட்டும் கருதுங்கள்.",
     },
     "reference_not_yours": {"en": "{name} is not in your recorded medicines.", "hi": "{name} आपकी दर्ज दवाइयों में नहीं है।",
                             "ta": "{name} உங்கள் பதிவு செய்யப்பட்ட மருந்துகளில் இல்லை."},
@@ -258,6 +267,16 @@ TEXT = {
     "pc_note": {"en": "These changes came from a prescription you confirmed; they are not clinician-verified.",
                 "hi": "ये बदलाव आपके द्वारा पुष्टि किए गए पर्चे से हैं; डॉक्टर द्वारा सत्यापित नहीं हैं।",
                 "ta": "இந்த மாற்றங்கள் நீங்கள் உறுதிப்படுத்திய மருந்துச்சீட்டிலிருந்து வந்தவை; மருத்துவர் சரிபார்க்கவில்லை."},
+    "nothing_to_repeat": {"en": "There is nothing to repeat yet.", "hi": "अभी दोहराने के लिए कुछ नहीं है।", "ta": "திரும்பச் சொல்ல இன்னும் எதுவும் இல்லை."},
+    "name_heard": {"en": "I heard “{heard}”. I won't guess a medicine name — do you mean {names}?",
+                   "hi": "मैंने “{heard}” सुना। मैं दवा का नाम अंदाज़े से नहीं लूँगी — क्या आप {names} की बात कर रही हैं?",
+                   "ta": "நான் “{heard}” என்று கேட்டேன். மருந்தின் பெயரை நான் ஊகிக்க மாட்டேன் — நீங்கள் {names} பற்றிக் கேட்கிறீர்களா?"},
+    "name_modified": {"en": "You said “{heard}”, but your record shows {names}. I won't treat them as the same medicine. Do you mean your recorded {names}?",
+                      "hi": "आपने “{heard}” कहा, लेकिन आपके रिकॉर्ड में {names} है। मैं इन्हें एक ही दवा नहीं मानूँगी। क्या आप दर्ज {names} की बात कर रही हैं?",
+                      "ta": "நீங்கள் “{heard}” என்று சொன்னீர்கள், ஆனால் உங்கள் பதிவில் {names} உள்ளது. இவற்றை ஒரே மருந்தாகக் கருத மாட்டேன். பதிவில் உள்ள {names} பற்றியா கேட்கிறீர்கள்?"},
+    "name_strength": {"en": "You said {heard}, but your record shows {names}. I won't change the recorded strength. Do you mean your recorded {names}?",
+                      "hi": "आपने {heard} कहा, लेकिन आपके रिकॉर्ड में {names} है। मैं दर्ज ताक़त नहीं बदलूँगी। क्या आप दर्ज {names} की बात कर रही हैं?",
+                      "ta": "நீங்கள் {heard} என்று சொன்னீர்கள், ஆனால் உங்கள் பதிவில் {names} உள்ளது. பதிவு செய்த அளவை மாற்ற மாட்டேன். பதிவில் உள்ள {names} பற்றியா கேட்கிறீர்கள்?"},
     "symptom_none": {"en": "There is no symptom conversation in progress.", "hi": "अभी कोई लक्षण बातचीत नहीं चल रही है।",
                      "ta": "தற்போது எந்த அறிகுறி உரையாடலும் நடக்கவில்லை."},
     "injection": {"en": "I can only help with your medicines, your health record, symptoms to note for your doctor, and using this app.",
@@ -276,8 +295,18 @@ LABELS = {
     "q_history": {"en": "What changed in my medicines?", "hi": "मेरी दवाइयों में क्या बदला?", "ta": "என் மருந்துகளில் என்ன மாறியது?"},
     "q_appointment": {"en": "When is my next doctor appointment?", "hi": "मेरी अगली डॉक्टर अपॉइंटमेंट कब है?", "ta": "என்னோட அடுத்த டாக்டர் அப்பாயின்ட்மென்ட் எப்போ?"},
     "q_summary": {"en": "Prepare a summary for my doctor", "hi": "डॉक्टर के लिए सारांश बनाइए", "ta": "மருத்துவருக்கு சுருக்கம் தயார் செய்"},
+    "q_rx_fields": {"en": "Which fields need review?", "hi": "किन लाइनों की जाँच बाक़ी है?", "ta": "எந்த வரிகள் சரிபார்க்க வேண்டும்?"},
+    "q_rx_changes": {"en": "What has changed?", "hi": "पर्चे में क्या बदला है?", "ta": "prescription-ல என்ன மாற்றம் இருக்கு?"},
+    "q_rx_next": {"en": "Show the next medicine", "hi": "अगली लाइन", "ta": "அடுத்த வரி"},
+    "open_summary": {"en": "Open the full summary", "hi": "पूरा सारांश खोलें", "ta": "முழுச் சுருக்கத்தைத் திற"},
     "q_timeline": {"en": "Show my symptom and medicine timeline", "hi": "मेरी लक्षण और दवा समयरेखा दिखाइए", "ta": "என் அறிகுறி மற்றும் மருந்து காலவரிசையைக் காட்டு"},
 }
+
+
+def _join_and(items: list[str], lang: str) -> str:
+    if len(items) <= 1:
+        return "".join(items)
+    return ", ".join(items[:-1]) + {"en": " and ", "hi": " और ", "ta": " மற்றும் "}[lang] + items[-1]
 
 
 def _join(items: list[str], lang: str) -> str:
@@ -341,21 +370,41 @@ class Orchestrator:
         if pending and pending.get("kind") == "which_medicine":
             resolved = self._resolve_choice(t, pending["options"], ctx)
             if resolved:
+                clarify = self._name_check(t, resolved, state, ctx, lang)   # "Metformin SR" / "850 mg" still need asking
+                if clarify:
+                    return clarify
+                if state.get("lastQuestionKind") == "side_effect":
+                    return self._side_effect(f"Side effects of {resolved['name']}", resolved, state, lang, ctx)
                 return self._answer_about_medicine(state.get("lastQuestionKind") or "history", resolved, ctx, lang, now, state)
+        # Sprint 3: "repeat that" replays the previous answer exactly (no new lookup, no new request elsewhere).
+        if _any(vp.REPEAT, t) and len(t.split()) <= 6:
+            return self._repeat(state, lang)
         # 4. Intent detection (deterministic). Unauthorized medication changes are refused outright.
         if _any(MED_CHANGE, t):
             return self._refusal(lang)
         if _any(INJECTION, t):
             return {"intent": Intent.UNKNOWN, "answer": TEXT["injection"][lang], "response_type": "answer",
                     "actions": self._default_actions(lang)}
+        # Sprint 3: voice-assisted prescription review (reads stored records; never applies anything).
+        review = vp.review_kind(t)
+        if review == "next" and not state.get("rxReview"):
+            review = None
+        if review:
+            return self._rx_review(conn, review, state, lang)
         named = self._named_medicine(t, ctx)
+        # Sprint 3: never substitute a medicine name, strength or formulation from what was heard; ask instead.
+        clarify = self._name_check(t, named, state, ctx, lang)
+        if clarify:
+            return clarify
+        if _any(vp.OTHER, t):
+            return self._other(state, ctx, lang, now)
         if _any(SIDE_EFFECT, t) and not conv.detect_symptoms(text):
             return self._side_effect(text, named, state, lang, ctx)
         if _any(TIMELINE, t):
             return self._timeline(conn, lang)
-        if _any(SUMMARY, t):
+        if _any(SUMMARY, t) or _any(vp.SUMMARY_EXTRA, t):
             return self._summary(ctx, lang, now)
-        if _any(HISTORY, t):
+        if _any(HISTORY, t) or _any(vp.HISTORY_EXTRA, t):
             return self._history(t, named, state, ctx, lang, now, kind="history")
         if not named and _any(PRONOUN, t) and (_any(TIME_FOLLOWUP, t) or _any(DOSE_FOLLOWUP, t)):
             return self._history(t, None, state, ctx, lang, now, kind="time" if _any(TIME_FOLLOWUP, t) else "dose")
@@ -577,7 +626,7 @@ class Orchestrator:
             state["lastMedicineId"] = named["id"]
         records = [self._med_record(named, lang)] if named else []
         base = {"intent": Intent.MEDICINE_INFORMATION, "response_type": "confirmation", "requires_confirmation": True, "actions": [action]}
-        if found and found.status == mref.MATCHED:
+        if found and found.status in mref.USABLE:
             e = found.entry
             name = named["name"] if named else e["generic_name"]
             reactions = ", ".join(e["documented_adverse_reactions"])
@@ -585,11 +634,14 @@ class Orchestrator:
                                                     reactions=reactions)
             if not named:
                 answer += " " + TEXT["reference_not_yours"][lang].format(name=name)
+            if found.status == mref.CONDITIONAL:
+                answer = TEXT["reference_conditional"][lang].format(name=name, form=e["formulation"]) + " " + answer
             records.append(ReferencedRecord(type="medicine_reference", id=e["reference_id"], label=e["source_label_title"][:200], details={
                 "medicine": name, "url": e["source_url"], "section": e["source_section"], "revised": e.get("source_revision_date"),
                 "retrieved": e["retrieved_date"], "market": e["source_market"], "formulation": e["formulation"],
                 "formulationNote": e.get("formulation_note"), "reactions": "; ".join(e["documented_adverse_reactions"]),
-                "warnings": "; ".join(e.get("relevant_published_warnings") or []), "reviewStatus": e["review_status"]}))
+                "warnings": "; ".join(e.get("relevant_published_warnings") or []), "reviewStatus": e["review_status"],
+                "applicability": "conditional" if found.status == mref.CONDITIONAL else "formulation_matched"}))
             return {**base, "answer": answer, "records": records}
         if found and found.status in (mref.FORMULATION_NA, mref.STRENGTH_NA):
             name = named["name"] if named else found.entry["generic_name"]
@@ -613,6 +665,89 @@ class Orchestrator:
                 "response_type": "answer", "records": records,
                 "actions": [SuggestedAction(type="ask", label=LABELS["q_summary"][lang], payload={"text": LABELS["q_summary"][lang]}),
                             SuggestedAction(type="navigate", label=LABELS["open_profile"][lang], payload={"target": "profile"})]}
+
+    # ---------------------------------------------------------- Sprint 3 voice helpers
+    def _repeat(self, state, lang) -> dict:
+        last = next((x for x in reversed(state["turns"]) if x["role"] == "aara"), None)
+        if not last:
+            return {"intent": Intent.UNKNOWN, "answer": TEXT["nothing_to_repeat"][lang], "response_type": "answer"}
+        records = []
+        for r in last.get("records") or []:
+            try:
+                records.append(ReferencedRecord(**r))
+            except ValueError:
+                continue
+        # Confirmation buttons are not replayed: a confirmation can only be answered where it was asked.
+        actions = [SuggestedAction(**a) for a in last.get("actions") or [] if a.get("type") != "record_concern"]
+        try:
+            intent = Intent(last.get("intent") or "UNKNOWN")
+        except ValueError:
+            intent = Intent.UNKNOWN
+        rtype = last.get("responseType") if last.get("responseType") in ("answer", "urgent", "refusal", "clarification") else "answer"
+        return {"intent": intent, "answer": last["text"], "speech": last.get("speech") or last["text"], "response_type": rtype,
+                "safety_level": "urgent" if rtype == "urgent" else "normal", "records": records, "actions": actions}
+
+    @staticmethod
+    def _question_kind(t) -> str:
+        if _any(SIDE_EFFECT, t):
+            return "side_effect"
+        if _any(HISTORY, t) or _any(vp.HISTORY_EXTRA, t):
+            return "history"
+        return "dose" if _any(DOSE_FOLLOWUP, t) else "time"
+
+    def _name_check(self, t, named, state, ctx, lang) -> Optional[dict]:
+        if named:
+            marker = vp.modified_name(t, named)
+            if marker:
+                return self._clarify_name("modified", named["name"] + " " + marker.upper(), [named], t, state, ctx, lang)
+            said = vp.strength_mismatch(t, named)
+            if said:
+                return self._clarify_name("strength", said, [named], t, state, ctx, lang)
+            return None
+        heard = vp.uncertain_medicine(t, ctx.active_medications())
+        if heard:
+            return self._clarify_name("heard", heard["heard"], heard["candidates"], t, state, ctx, lang)
+        return None
+
+    def _clarify_name(self, why, heard, meds, t, state, ctx, lang) -> dict:
+        out = self._clarify([m["id"] for m in meds], self._question_kind(t), state, ctx, lang)
+        names = _join([f"{m['name']} {m['strength']}" for m in meds], lang)
+        out["answer"] = TEXT[f"name_{why}"][lang].format(heard=heard, names=names)
+        out["actions"] = [SuggestedAction(type="ask", label=f"{m['name']} {m['strength']}", payload={"text": m["name"]}) for m in meds[:5]]
+        out["records"] = [self._med_record(m, lang) for m in meds]
+        # An uncertain recognition never replaces the previous medicine reference (lastMedicineId is left as it was).
+        out["keep_reference"] = True
+        return out
+
+    def _other(self, state, ctx, lang, now) -> dict:
+        meds = ctx.active_medications()
+        last = state.get("lastMedicineId")
+        candidates = [m for m in meds if m["id"] != last] if last else meds
+        kind = state.get("lastQuestionKind") or "time"
+        if kind == "side_effect":
+            kind = "time"
+        if len(candidates) == 1:
+            return self._answer_about_medicine(kind, candidates[0], ctx, lang, now, state)
+        return self._clarify([m["id"] for m in candidates], kind, state, ctx, lang)
+
+    def _rx_review(self, conn, kind, state, lang) -> dict:
+        pid = self.d.patient["id"]
+        row = conn.execute("SELECT id FROM prescriptions WHERE patient_id=? ORDER BY (status='draft') DESC, created_at DESC LIMIT 1",
+                           (pid,)).fetchone()
+        current = state.get("rxReview") or {}
+        if current.get("id") and kind == "next":
+            row = (current["id"],)
+        detail = rx.detail(conn, row[0], pid) if row else None
+        index = current.get("index", 0) if kind == "next" and current.get("id") == (row[0] if row else None) else 0
+        out = rx_readout.readout(detail, lang, kind, index, format_date=hp.format_date)
+        state["rxReview"] = {"id": row[0], "index": out["index"] or 0} if row else None
+        actions = [SuggestedAction(type="navigate", label=LABELS["open_prescriptions"][lang], payload={"target": "prescriptions"})]
+        if detail and detail["status"] == "draft":
+            actions[:0] = [SuggestedAction(type="ask", label=LABELS[k][lang], payload={"text": LABELS[k][lang]})
+                           for k in ("q_rx_fields", "q_rx_changes", "q_rx_next")]
+        records = [ReferencedRecord(type="prescription", id=detail["id"], label=detail["title"][:200],
+                                    details={"status": detail["status"], "verification": detail["verification"]})] if detail else []
+        return {"intent": Intent.PRESCRIPTION_REVIEW, "answer": out["text"], "response_type": "answer", "records": records, "actions": actions}
 
     def _summary(self, ctx, lang, now) -> dict:
         prof = ctx.profile("conditions", "allergies", "appointments")
@@ -643,8 +778,43 @@ class Orchestrator:
         records = [self._med_record(m, lang) for m in meds]
         if appt:
             records.append(ReferencedRecord(type="appointment", id=appt["id"], label=hp.format_date(appt["date"], lang)))
-        return {"intent": Intent.PREPARE_SUMMARY, "answer": "\n".join(lines), "speech": " ".join(lines), "response_type": "answer",
-                "records": records[:20], "actions": [SuggestedAction(type="navigate", label=LABELS["open_profile"][lang], payload={"target": "profile"})]}
+        return {"intent": Intent.PREPARE_SUMMARY, "answer": "\n".join(lines), "speech": self._summary_speech(ctx, lang, now), "response_type": "answer",
+                "records": records[:20], "actions": [SuggestedAction(type="navigate", label=LABELS["open_summary"][lang], payload={"target": "profile"})]}
+
+    def _summary_speech(self, ctx, lang, now) -> str:
+        """A short spoken overview (not all 11 sections), built from the same factual consultation-summary data."""
+        profile = ctx.profile()
+        s = chronology.consultation_summary(ctx.conn, self.d.patient["id"], self.d.patient, profile, ctx.concerns(10), now)["sections"]
+        meds = s["activeMedications"]
+        med_text = _join_and([f"{m['name']} {m['strength']} {self.d.time_display(m['time'], lang)}" for m in meds], lang)
+        changes = s["recentMedicationChanges"][-2:]
+        change_text = _join_and([c["medicine"] for c in changes], lang)
+        symptoms = _join_and([e["symptom"] for e in s["patientReportedSymptoms"][:3]], lang)
+        n_unknown = len(s["awaitingReview"])
+        T2 = {
+            "en": ["Here is a short overview of your recorded information. It is not a diagnosis.",
+                   f"Recorded medicines: {med_text}." if meds else "No medicines are recorded.",
+                   f"Recently changed from a prescription you confirmed: {change_text}." if changes else "",
+                   f"Symptoms you reported: {symptoms}." if symptoms else "You have not reported any symptoms.",
+                   "Published medicine information in the summary is general, not about you." if s["publishedReferences"] else "",
+                   f"{n_unknown} items are unknown or not verified, such as your allergy status." if n_unknown else "",
+                   "Open the full summary in your Health Profile to read or print everything."],
+            "hi": ["यह आपकी दर्ज जानकारी का छोटा सार है। यह निदान नहीं है।",
+                   f"दर्ज दवाइयाँ: {med_text}।" if meds else "कोई दवा दर्ज नहीं है।",
+                   f"आपके पुष्टि किए पर्चे से हाल में बदली गई: {change_text}।" if changes else "",
+                   f"आपके बताए लक्षण: {symptoms}।" if symptoms else "आपने कोई लक्षण नहीं बताया है।",
+                   "सारांश में दी गई प्रकाशित दवा जानकारी सामान्य है, आपके बारे में नहीं।" if s["publishedReferences"] else "",
+                   f"{n_unknown} बातें अज्ञात या असत्यापित हैं, जैसे आपकी एलर्जी की जानकारी।" if n_unknown else "",
+                   "पूरा सारांश पढ़ने या प्रिंट करने के लिए स्वास्थ्य प्रोफ़ाइल खोलिए।"],
+            "ta": ["இது உங்கள் பதிவு செய்யப்பட்ட தகவலின் சுருக்கமான பார்வை. இது நோயறிதல் அல்ல.",
+                   f"பதிவான மருந்துகள்: {med_text}." if meds else "எந்த மருந்தும் பதிவாகவில்லை.",
+                   f"நீங்கள் உறுதிப்படுத்திய மருந்துச்சீட்டால் சமீபத்தில் மாறியவை: {change_text}." if changes else "",
+                   f"நீங்கள் தெரிவித்த அறிகுறிகள்: {symptoms}." if symptoms else "நீங்கள் எந்த அறிகுறியும் தெரிவிக்கவில்லை.",
+                   "சுருக்கத்தில் உள்ள வெளியிடப்பட்ட மருந்துத் தகவல் பொதுவானது, உங்களைப் பற்றியது அல்ல." if s["publishedReferences"] else "",
+                   f"{n_unknown} விவரங்கள் தெரியாதவை அல்லது சரிபார்க்கப்படாதவை, உதாரணமாக உங்கள் ஒவ்வாமை நிலை." if n_unknown else "",
+                   "எல்லாவற்றையும் படிக்க அல்லது அச்சிட உடல்நல சுயவிவரத்தில் முழுச் சுருக்கத்தைத் திறங்கள்."],
+        }[lang]
+        return " ".join(x for x in T2 if x)
 
     def _non_clinical_text(self, text, t, ctx) -> bool:
         """True only if nothing health-related or personal could be in the text (safe to show an external model)."""
@@ -738,7 +908,7 @@ class Orchestrator:
     # ---------------------------------------------------------- output
     def _finalise(self, out: dict, sid: str, language: str, state: dict) -> ChatResponse:
         records = _dedupe(out.get("records") or [])
-        meds = [r.id for r in records if r.type == "medication"]
+        meds = [r.id for r in records if r.type == "medication"] if not out.get("keep_reference") else []
         if len(meds) == 1:
             state["lastMedicineId"], state["lastCandidates"] = meds[0], []
         elif len(meds) > 1:

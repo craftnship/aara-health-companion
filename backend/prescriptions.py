@@ -303,6 +303,21 @@ def sample_bytes() -> bytes:
     return SAMPLE_PDF.read_bytes()
 
 
+_SAMPLE_CACHE: dict = {}
+
+
+def sample_result(data: bytes) -> documents.ExtractionResult:
+    """The bundled sample is constant: parse it once per process (keyed by content hash) instead of on every request."""
+    key = hashlib.sha256(data).hexdigest()
+    if key not in _SAMPLE_CACHE:
+        result = documents.extract(data, "application/pdf")
+        if result.status == documents.EXTRACTED:
+            _SAMPLE_CACHE.clear()
+            _SAMPLE_CACHE[key] = result
+        return result
+    return _SAMPLE_CACHE[key]
+
+
 def pages(conn, rx_id):
     return [{"page": r[0], "text": r[1]} for r in
             conn.execute("SELECT page, text FROM prescription_pages WHERE prescription_id=? ORDER BY page", (rx_id,))]

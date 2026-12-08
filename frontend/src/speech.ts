@@ -75,6 +75,13 @@ export function loadVoices(synth: SynthLike, timeoutMs = 1500): Promise<VoiceLik
   });
 }
 
+export const RATE_MIN = 0.7, RATE_MAX = 1.2, RATE_DEFAULT = 0.88;
+/** Speech rate chosen by the patient, kept within a comfortable range (invalid values fall back to the default). */
+export function clampRate(value: unknown): number {
+  const n = typeof value === 'string' ? Number(value) : typeof value === 'number' ? value : NaN;
+  return Number.isFinite(n) ? Math.min(RATE_MAX, Math.max(RATE_MIN, n)) : RATE_DEFAULT;
+}
+
 export type SpeakOptions = {
   synth: SynthLike;
   createUtterance: (text: string) => UtteranceLike;
@@ -92,10 +99,15 @@ export type SpeakOptions = {
  * mid-sentence (another cause of truncated speech).
  */
 export async function speakAll(opts: SpeakOptions): Promise<UtteranceLike[]> {
-  const { synth, createUtterance, text, lang, rate = 0.88 } = opts;
+  const { synth, createUtterance, text, lang } = opts;
+  const rate = clampRate(opts.rate ?? RATE_DEFAULT);
   synth.cancel();
   const voice = pickVoice(await loadVoices(synth), lang);
-  if (!voice) opts.onMissingVoice?.();
+  if (!voice) {
+    // Sprint 3: never read Tamil or Hindi with an unrelated default voice; the answer stays visible as text instead.
+    opts.onMissingVoice?.();
+    return [];
+  }
   const chunks = splitForSpeech(text);
   const utterances = chunks.map((chunk, i) => {
     const u = createUtterance(chunk);

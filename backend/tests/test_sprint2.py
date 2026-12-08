@@ -352,7 +352,8 @@ def test_catalog_entries_are_complete_and_source_linked():
 
 def test_reference_matching_rules():
     assert mref.lookup("Metformin", formulation="tablet", strength="500 mg").status == mref.MATCHED
-    assert mref.lookup("metformin hydrochloride").status == mref.MATCHED
+    # Sprint 3 correction: with no recorded formulation the reference is conditional, never an unconditional match.
+    assert mref.lookup("metformin hydrochloride").status == mref.CONDITIONAL
     assert mref.lookup("Lipitor").entry["generic_name"] == "Atorvastatin", "verified brand alias"
     assert mref.lookup("Metformin XR", strength="500 mg").status == mref.FORMULATION_NA
     assert mref.lookup("Metformin", formulation="syrup").status == mref.FORMULATION_NA

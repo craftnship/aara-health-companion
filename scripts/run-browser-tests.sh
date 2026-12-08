@@ -25,7 +25,14 @@ if [ ! -x "$E2E/.venv/bin/python" ]; then
   python3 -m venv "$E2E/.venv"
   "$E2E/.venv/bin/pip" install -q -r "$E2E/requirements.txt"
 fi
-"$E2E/.venv/bin/python" -m playwright install chromium >/dev/null
+# CI runners also need Chromium's system libraries.
+if [ -n "${CI:-}" ]; then "$E2E/.venv/bin/python" -m playwright install --with-deps chromium >/dev/null
+else "$E2E/.venv/bin/python" -m playwright install chromium >/dev/null; fi
+
+if [ ! -x "$ROOT/backend/.venv/bin/uvicorn" ]; then
+  python3 -m venv "$ROOT/backend/.venv"
+  "$ROOT/backend/.venv/bin/pip" install -q -r "$ROOT/backend/requirements.txt"
+fi
 
 (cd "$ROOT/frontend" && { [ -d node_modules ] || npm ci --no-audit --no-fund; } && npm run build >/dev/null)
 

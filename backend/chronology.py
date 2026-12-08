@@ -131,10 +131,11 @@ def timeline(conn, patient_id) -> dict:
 
 def _reference_for(med: dict) -> Optional[dict]:
     res = mref.lookup(med["name"], formulation=med.get("formulation"), strength=med.get("strength"))
-    if res.status != mref.MATCHED:
+    if res.status not in mref.USABLE:
         return None
     e = res.entry
     return {"medicine": med["name"], "referenceId": e["reference_id"], "label": e["source_label_title"], "url": e["source_url"],
+            "applicability": "conditional: label is for " + e["formulation"] + "; recorded form not confirmed" if res.status == mref.CONDITIONAL else "formulation matched",
             "section": e["source_section"], "revised": e.get("source_revision_date"), "market": e["source_market"],
             "commonAdverseReactions": e["documented_adverse_reactions"], "basis": "published_reference"}
 
@@ -221,7 +222,7 @@ def summary_text(s: dict, now: datetime) -> str:
              + ("" if s["publishedReferences"] else f" {none}"))
     for r in s["publishedReferences"]:
         L.append(f"   - {r['medicine']}: {r['label']}, {r['section']}" + (f", label revised {r['revised']}" if r["revised"] else "")
-                 + f" — {r['url']}")
+                 + f" ({r['applicability']}) — {r['url']}")
     L.append("11. Unknown or unverified information [awaiting clinician review]:" + ("" if s["awaitingReview"] else f" {none}"))
     for a in s["awaitingReview"]:
         L.append(f"   - {a['text']}")

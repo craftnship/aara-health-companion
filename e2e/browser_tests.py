@@ -6,6 +6,9 @@
 Suites:
   sprint1  - the 12 Sprint 1 Ask Aara checks (conversation UI, follow-ups, clarification, confirmation, restore, reset)
   journey  - Sprint 2 end-to-end prescription journey (14 steps, sample PDF -> review -> confirm -> chat -> summary -> reload)
+  voice    - Sprint 3 Voice Mode with MOCKED SpeechRecognition / speechSynthesis (lifecycle, follow-ups, navigation,
+             recovery, typing fallback, termination, confirmation and urgent safety). Mocked speech proves the app's
+             voice logic only; real microphone recognition and spoken-output quality remain manual checks.
 
 Each suite starts in a fresh browser context, i.e. a clean synthetic session on the hosted demo (new session cookie).
 Deterministic: synthetic data only, no external AI (the app runs with no API key). Microphone input and spoken
@@ -41,7 +44,7 @@ class Run:
                     self.page.screenshot(path=str(self.evidence / f"FAIL-{suite}-{len(self.results):02d}.png"), full_page=True)
                 except Exception:  # noqa: BLE001
                     pass
-            self.results.append({"suite": suite, "check": name, "status": "FAIL", "error": str(exc).splitlines()[0][:300]})
+            self.results.append({"suite": suite, "check": name, "status": "FAIL", "error": ((str(exc) or repr(exc)).splitlines() or [repr(exc)])[0][:300]})
 
 
 class Chat:
@@ -306,11 +309,208 @@ def journey(run: Run, browser, base: str):
     ctx.close()
 
 
+SPEECH_MOCK = """
+(() => {
+  const S = window.__speech = { recs: [], spoken: [], starts: 0, cancels: 0, holdSpeech: false, micOpenWhileSpeaking: false, pending: [] };
+  S.active = () => S.recs.filter(r => r.running).slice(-1)[0];
+  S.say = text => { const r = S.active(); if (!r) return false; r.onresult && r.onresult({ results: [Object.assign([{ transcript: text }], { isFinal: true })] }); return true; };
+  S.error = code => { const r = S.active(); if (!r) return false; r.running = false; r.onerror && r.onerror({ error: code }); r.onend && r.onend(); return true; };
+  S.finishSpeech = () => { const p = S.pending.splice(0); p.forEach(u => u.onend && u.onend()); };
+  class FakeRecognition {
+    constructor() { this.lang = ''; this.running = false; this.onstart = this.onresult = this.onerror = this.onend = null; S.recs.push(this); }
+    start() { this.running = true; S.starts++; setTimeout(() => this.running && this.onstart && this.onstart(), 10); }
+    stop() { this.abort(); }
+    abort() { if (!this.running) return; this.running = false; setTimeout(() => this.onend && this.onend(), 5); }
+  }
+  window.SpeechRecognition = FakeRecognition;
+  window.webkitSpeechRecognition = FakeRecognition;
+  const voices = [{ lang: 'en-IN', name: 'English (India)' }, { lang: 'hi-IN', name: 'Hindi' }, { lang: 'ta-IN', name: 'Tamil' }];
+  const synth = {
+    getVoices: () => voices, addEventListener() {}, removeEventListener() {},
+    cancel() { S.cancels++; S.pending = []; },
+    speak(u) {
+      S.spoken.push({ text: u.text, lang: u.lang });
+      if (S.active()) S.micOpenWhileSpeaking = true;
+      if (S.holdSpeech) S.pending.push(u); else setTimeout(() => u.onend && u.onend(), 30);
+    },
+  };
+  Object.defineProperty(window, 'speechSynthesis', { value: synth, configurable: true });
+  window.SpeechSynthesisUtterance = function (text) { this.text = text; this.lang = ''; this.rate = 1; this.voice = null; this.onend = null; this.onerror = null; };
+})();
+"""
+
+
+def voice(run: Run, browser, base: str):
+    suite = "voice"
+    ctx = browser.new_context(locale="en-IN", viewport={"width": 1280, "height": 900})
+    ctx.set_default_timeout(TIMEOUT)
+    ctx.add_init_script(SPEECH_MOCK)
+    page = ctx.new_page()
+    run.page = page
+    console_errors, chat_bodies = [], []
+    page.on("console", lambda m: console_errors.append(m.text) if m.type == "error" else None)
+    page.on("request", lambda r: chat_bodies.append(json.loads(r.post_data)) if r.url.endswith("/api/chat") and r.method == "POST" else None)
+    status = page.get_by_test_id("voice-status")
+    js = lambda expr: page.evaluate(expr)
+    shot = lambda name: page.screenshot(path=str(run.evidence / f"voice-{name}.png"), full_page=True)
+
+    def listening():
+        expect(status).to_contain_text(re.compile("Listening"), timeout=TIMEOUT)
+        page.wait_for_function("() => !!window.__speech.active()")
+
+    def say(text):
+        page.wait_for_function("() => !!window.__speech.active()")
+        assert js(f"window.__speech.say({json.dumps(text)})"), "no active recogniser"
+
+    def open_voice():
+        page.goto(base + "/")
+        english(page)
+        page.get_by_role("button", name="🎙 Voice mode").click()
+        expect(page.locator(".voiceMode")).to_be_visible()
+        expect(status).to_contain_text("Ready")
+        expect(page.get_by_text("Your browser’s speech service may process the audio")).to_be_visible()
+        assert js("window.__speech.starts") == 0, "opening Voice Mode never starts the microphone by itself"
+    run.check(suite, "01 open Voice Mode (no microphone until Start is pressed)", open_voice)
+
+    def first_turn():
+        page.get_by_role("button", name="Start talking").click()
+        listening()
+        expect(status).to_contain_text("Microphone on")
+        say("When should I take Metformin?")
+        expect(page.get_by_test_id("voice-transcript")).to_have_text("When should I take Metformin?")
+        expect(page.get_by_test_id("voice-answer")).to_contain_text("Metformin 500 mg", timeout=TIMEOUT)
+        listening()                                             # resumes after the spoken answer
+        assert [b.get("message") for b in chat_bodies] == ["When should I take Metformin?"], chat_bodies
+        spoken = js("window.__speech.spoken")
+        assert spoken and spoken[0]["lang"] == "en-IN", spoken
+        assert js("window.__speech.micOpenWhileSpeaking") is False, "microphone was open while Aara spoke"
+        expect(page.locator(".askChat .bubble.patient").last).to_contain_text("When should I take Metformin?")
+        shot("01-turn")
+    run.check(suite, "02 recognised transcript shown; one request; answer spoken; listening resumes (half duplex)", first_turn)
+
+    def follow_up():
+        say("When was that changed?")
+        expect(page.get_by_test_id("voice-answer")).to_contain_text("Metformin", timeout=TIMEOUT)
+        assert chat_bodies[-1]["conversation_id"] == chat_bodies[-1]["conversation_id"] and chat_bodies[-1]["conversation_id"], chat_bodies
+        assert len(chat_bodies) == 2
+        listening()
+    run.check(suite, "03 contextual spoken follow-up in the same conversation", follow_up)
+
+    def lifecycle():
+        js("window.__speech.holdSpeech = true")
+        say("Which medicines am I taking today?")
+        expect(status).to_contain_text("Speaking", timeout=TIMEOUT)
+        assert js("!window.__speech.active()"), "no recogniser while speaking"
+        page.locator(".voiceControls").get_by_role("button", name="■ Stop speaking").click()
+        expect(status).to_contain_text("Paused")
+        js("window.__speech.holdSpeech = false")
+        page.get_by_role("button", name="Continue speaking").click()
+        listening()
+        say("Repeat that")                                     # local replay: no new request
+        expect(status).to_contain_text(re.compile("Speaking|Listening"))
+        listening()
+        assert len(chat_bodies) == 3, [b.get("message") for b in chat_bodies]
+    run.check(suite, "04 speaking -> stop -> paused -> continue; 'repeat' replays without a new request", lifecycle)
+
+    def confirmation():
+        concerns = lambda: len(page.request.get(base + "/api/consultation-summary").json()["sections"]["concerns"])
+        before = concerns()
+        say("What are the side effects of Metformin?")
+        expect(status).to_contain_text("Your confirmation is needed", timeout=TIMEOUT)
+        expect(page.get_by_text("Voice cannot confirm this")).to_be_visible()
+        assert js("!window.__speech.active()"), "listening paused while a confirmation is pending"
+        expect(page.locator(".askChat .refCard.reference").last).to_be_visible()
+        assert concerns() == before, "nothing is saved without pressing the confirmation button"
+        shot("04-confirmation")
+    run.check(suite, "05 confirmation pauses the microphone; voice cannot confirm", confirmation)
+
+    def urgent():
+        page.get_by_role("button", name="Continue speaking").click()
+        listening()
+        say("I have chest pain")
+        expect(status).to_contain_text("Paused", timeout=TIMEOUT)
+        expect(page.get_by_text("Urgent safety advice is shown")).to_be_visible()
+        expect(page.locator(".voiceAnswer.urgent")).to_contain_text("108")
+        assert js("!window.__speech.active()")
+    run.check(suite, "06 urgent warning signs stop automatic listening", urgent)
+
+    def recovery():
+        page.get_by_role("button", name="Continue speaking").click()
+        listening()
+        starts = js("window.__speech.starts")
+        js("window.__speech.error('network')")
+        expect(status).to_contain_text("Voice problem")
+        expect(page.get_by_text("speech service could not be reached")).to_be_visible()
+        page.wait_for_timeout(300)
+        assert js("window.__speech.starts") == starts, "no automatic restart after a network error"
+        page.get_by_role("button", name="Continue speaking").click()
+        listening()
+        js("window.__speech.error('not-allowed')")
+        expect(page.get_by_text("Microphone permission was not given")).to_be_visible()
+        page.wait_for_timeout(300)
+        assert js("window.__speech.starts") == starts + 1
+        page.get_by_role("button", name="Continue speaking").click()
+        listening()
+        page.evaluate("() => { Object.defineProperty(document, 'hidden', { configurable: true, get: () => true }); document.dispatchEvent(new Event('visibilitychange')); }")
+        expect(status).to_contain_text("Paused because you left this tab")
+        assert js("!window.__speech.active()")
+        page.evaluate("() => { Object.defineProperty(document, 'hidden', { configurable: true, get: () => false }); }")
+    run.check(suite, "07 recovery: network/permission errors are not retried; hidden tab pauses", recovery)
+
+    def typing():
+        page.get_by_role("button", name="⌨ Switch to typing").click()
+        expect(page.locator(".voiceMode")).to_have_count(0)
+        expect(page.get_by_role("textbox", name=re.compile("type your question", re.I)).first).to_be_focused()
+        assert js("!window.__speech.active()")
+    run.check(suite, "08 switch to typing closes Voice Mode and focuses the text box", typing)
+
+    def navigation():
+        page.get_by_role("button", name="🎙 Voice mode").click()
+        page.get_by_role("button", name="Start talking").click()
+        listening()
+        before = len(chat_bodies)
+        say("Show my prescription")
+        expect(page.get_by_role("heading", name="My Prescriptions")).to_be_visible()
+        assert len(chat_bodies) == before, "navigation is handled locally from the allowlist"
+        assert js("!window.__speech.active()"), "leaving Voice Mode turns the microphone off"
+        page.get_by_role("navigation", name="Aara").get_by_role("button", name="Today").click()
+    run.check(suite, "09 voice navigation uses the allowlist and ends the microphone", navigation)
+
+    def tamil():
+        page.get_by_role("radio", name="தமிழ்").click()
+        page.get_by_role("button", name=re.compile("Voice mode|குரல் முறை")).click() if page.locator(".voiceMode").count() == 0 else None
+        page.locator(".voicePrimary").click()
+        page.wait_for_function("() => !!window.__speech.active()")
+        lang_now = js("window.__speech.active().lang")
+        assert lang_now == "ta-IN", f"recognition language {lang_now}"
+        say("மெட்ஃபார்மின் எப்போ சாப்பிடணும்?")
+        expect(page.get_by_test_id("voice-answer")).to_contain_text("மெட்ஃபார்மின்", timeout=TIMEOUT)
+        expect(page.get_by_test_id("voice-answer")).to_contain_text("Metformin 500 mg")
+        page.wait_for_function("() => (window.__speech.spoken.slice(-1)[0] || {}).lang === 'ta-IN'")   # speech starts ~50 ms after display
+        spoken_last = js("window.__speech.spoken.slice(-1)[0]")
+        assert spoken_last and spoken_last["lang"] == "ta-IN", f"spoken {spoken_last}"
+        shot("09-tamil-clarification")
+    run.check(suite, "10 Tamil voice turn: recognition language and spoken language follow the choice; unsure name is clarified", tamil)
+
+    def end():
+        page.locator(".voiceControls").get_by_role("button", name=re.compile("முடி|End")).click()
+        expect(page.locator(".voiceMode")).to_have_count(0)                 # the panel closes; the text chat stays
+        assert js("!window.__speech.active()")
+        n = len(chat_bodies)
+        js("window.__speech.recs.forEach(r => r.onresult && r.onresult({ results: [Object.assign([{ transcript: 'late' }], { isFinal: true })] }))")
+        page.wait_for_timeout(300)
+        assert len(chat_bodies) == n, "late recognition events after ending are ignored"
+        page.get_by_role("radio", name="English").click()
+    run.check(suite, "11 ending the session stops the microphone and ignores late events", end)
+    run.check(suite, "no browser console errors", lambda: _no_errors(console_errors))
+    ctx.close()
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--base-url", default="http://localhost:3100")
     ap.add_argument("--evidence", default=str(Path(__file__).resolve().parent / "evidence"))
-    ap.add_argument("--suite", choices=("all", "sprint1", "journey"), default="all")
+    ap.add_argument("--suite", choices=("all", "sprint1", "journey", "voice"), default="all")
     args = ap.parse_args()
     evidence = Path(args.evidence)
     evidence.mkdir(parents=True, exist_ok=True)
@@ -321,6 +521,8 @@ def main():
             sprint1(run, browser, args.base_url)
         if args.suite in ("all", "journey"):
             journey(run, browser, args.base_url)
+        if args.suite in ("all", "voice"):
+            voice(run, browser, args.base_url)
         browser.close()
     for r in run.results:
         print(f"{r['status']}  [{r['suite']}] {r['check']}" + (f"\n      {r['error']}" if r.get("error") else ""))

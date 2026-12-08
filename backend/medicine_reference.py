@@ -19,6 +19,10 @@ from typing import Optional
 DATA = Path(__file__).resolve().parent / "data" / "medicine_reference.json"
 
 MATCHED, UNKNOWN, FORMULATION_NA, STRENGTH_NA = "matched", "unknown", "formulation_not_applicable", "strength_not_listed"
+# Sprint 3 correction: the recorded form is unspecified, or only compatible (e.g. a plain "tablet" for a delayed-release label).
+# The reference may be shown only as conditional information about the label's own formulation.
+CONDITIONAL = "conditional_formulation"
+USABLE = (MATCHED, CONDITIONAL)
 
 
 @lru_cache(maxsize=1)
@@ -70,11 +74,17 @@ def lookup(name: Optional[str], *, generic_name: Optional[str] = None, formulati
                 return Lookup(FORMULATION_NA, entry, reason="modified_release_not_covered")
             continue
         form = _norm(formulation)
-        if form and form not in entry["applicable_formulations"]:
+        if form in entry["applicable_formulations"]:
+            status, reason = MATCHED, None
+        elif not form:
+            status, reason = CONDITIONAL, "formulation_unspecified"
+        elif form in entry.get("conditional_formulations", []):
+            status, reason = CONDITIONAL, f"formulation '{formulation}' is not confirmed to be {entry['formulation']}"
+        else:
             return Lookup(FORMULATION_NA, entry, reason=f"formulation '{formulation}' not covered")
         if strength and _strength(strength) not in {_strength(s) for s in entry["applicable_strengths"]}:
             return Lookup(STRENGTH_NA, entry, reason=f"strength '{strength}' not listed on this label")
-        return Lookup(MATCHED, entry)
+        return Lookup(status, entry, reason=reason)
     return Lookup(UNKNOWN, reason="not_in_catalog")
 
 
@@ -89,7 +99,7 @@ def find_in_text(text: str) -> Optional[dict]:
 
 
 def public(entry: dict) -> dict:
-    keys = ("reference_id", "generic_name", "verified_brand_aliases", "formulation", "applicable_formulations", "formulation_note",
+    keys = ("reference_id", "generic_name", "verified_brand_aliases", "formulation", "applicable_formulations", "conditional_formulations", "formulation_note",
             "applicable_strengths", "source_market", "source_label_title", "documented_adverse_reactions", "relevant_published_warnings",
             "source_url", "source_section", "source_revision_date", "retrieved_date", "review_status")
     return {k: entry.get(k) for k in keys}

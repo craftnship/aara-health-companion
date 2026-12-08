@@ -27,6 +27,7 @@ import hosting
 import orchestrator as orch
 import patient_context
 import prescriptions as rx
+import rx_readout
 import schedule
 
 app = FastAPI(title="Aara Demo API", version="0.1.0")
@@ -453,13 +454,15 @@ def create_demo_prescription():
         return {"created": created, "prescription": rx.detail(conn, rx_id, PATIENT["id"])}
 
 
-def _ingest(data: bytes, ext: str, *, title, kind, display_name, meta=None, store=True):
+def _ingest(data: bytes, ext: str, *, title, kind, display_name, meta=None, store=True, extract=None):
     """Shared pipeline for uploads and the bundled sample: validate -> extract locally -> store -> candidate lines."""
     content_type = rx.STORED_TYPE[ext]
     try:
-        result = documents.extract(data, content_type)
+        result = (extract or documents.extract)(data, content_type)
     except documents.MalformedDocument:
         raise HTTPException(422, f"The file could not be read as a {ext.upper()} document")
+    except documents.DocumentBusy:
+        raise HTTPException(503, "Aara is reading other documents right now. Please try again in a moment.")
     now = datetime.now(TZ)
     stored = rx.store_file(_upload_dir(), ext, data) if store else None
     file_meta = {"file_name": display_name, "stored_name": stored, "content_type": content_type, "size_bytes": len(data),
@@ -506,7 +509,8 @@ def sample_prescription():
     upload (no hard-coded results). Allowed on the hosted demo because it is not visitor content; nothing is stored on disk."""
     data = rx.sample_bytes()
     rx.validate_upload(rx.SAMPLE_NAME, "application/pdf", data)
-    return _ingest(data, "pdf", title="Synthetic sample prescription (PDF)", kind="sample", display_name=rx.SAMPLE_NAME, store=False)
+    return _ingest(data, "pdf", title="Synthetic sample prescription (PDF)", kind="sample", display_name=rx.SAMPLE_NAME, store=False,
+                   extract=lambda d, _ct: rx.sample_result(d))
 
 
 def _validated_meta(date_, name, registration):
@@ -520,6 +524,16 @@ def _validated_meta(date_, name, registration):
 def get_prescription(rx_id: str):
     with db() as conn:
         return _rx_call(lambda: rx.detail(conn, rx_id, PATIENT["id"]))
+
+
+@app.get("/api/prescriptions/{rx_id}/readout")
+def prescription_readout(rx_id: str, language: Literal["ta-IN", "hi-IN", "en-IN"] = "en-IN",
+                         kind: Literal["read", "changes", "fields"] = "read"):
+    """Text for reading a prescription aloud (Sprint 3). Read-only: it never confirms or applies anything."""
+    with db() as conn:
+        detail = _rx_call(lambda: rx.detail(conn, rx_id, PATIENT["id"]))
+    out = rx_readout.readout(detail, conv._lang(language), kind, format_date=hp.format_date)
+    return {"text": out["text"], "language": language, "kind": kind}
 
 
 @app.get("/api/prescriptions/{rx_id}/file")

@@ -27,3 +27,44 @@ jobs:
       - name: Cleanup
         if: always()
         run: docker compose down
+
+  # Sprint 3 (P1): repository browser tests (Sprint 1 checks, Sprint 2 journey, mocked-speech Voice Mode) in both modes.
+  # Synthetic data only; no API key; evidence (screenshots of the synthetic demo + results.json) uploaded on failure.
+  browser-tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install frontend dependencies
+        working-directory: frontend
+        run: npm ci --no-audit --no-fund
+
+      - name: Browser tests (hosted demo mode)
+        run: AARA_E2E_EVIDENCE=e2e/evidence/hosted scripts/run-browser-tests.sh
+
+      - name: Browser tests (local / Docker mode)
+        run: AARA_E2E_HOSTED=0 AARA_E2E_EVIDENCE=e2e/evidence/local scripts/run-browser-tests.sh
+
+      - name: Upload browser test evidence
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: browser-test-evidence
+          path: e2e/evidence/
+          retention-days: 7
+
