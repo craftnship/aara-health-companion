@@ -39,8 +39,10 @@ export type VoiceSnapshot = {
   transcript: string; reply: VoiceReply | null; micActive: boolean; pendingText: string | null;
 };
 
-export const LISTEN_TIMEOUT_MS = 20_000;   // inactivity: stop listening if nothing is said
-export const MAX_AUTO_RESTARTS = 2;        // bounded silent restarts after "no speech"
+// AARA-UAT-002: a patient often listens to the answer and thinks before speaking. Chrome ends a silent listening turn after
+// roughly 5–8 s, so the session restarts silently a bounded number of times within one idle window per turn.
+export const LISTEN_TIMEOUT_MS = 45_000;   // inactivity per conversation turn (not reset by silent restarts)
+export const MAX_AUTO_RESTARTS = 4;        // bounded silent restarts after "no speech"
 const ACTIVE: VoiceState[] = ['requesting_permission', 'listening', 'recognizing', 'processing', 'speaking', 'awaiting_clarification'];
 
 export function errorKind(code: string): VoiceError | 'no-speech' | 'aborted' {
@@ -64,6 +66,7 @@ export class VoiceSession {
   private say = 0;            // speech generation
   private timer: unknown = null;
   private restarts = 0;
+  private turnState: VoiceState = 'listening';
   private permissionGranted = false;
 
   private d: VoiceDeps;
@@ -102,8 +105,8 @@ export class VoiceSession {
     this.listen();
   }
 
-  private listen(next: VoiceState = 'listening') {
-    this.stopRecognition();
+  private listen(next: VoiceState = 'listening', freshTurn = true) {
+    this.stopRecognition(freshTurn);                        // a silent restart keeps the current turn's idle window
     this.d.cancelSpeech();
     const token = ++this.gen;
     let rec: RecognitionLike;
@@ -122,7 +125,7 @@ export class VoiceSession {
       const text = parts.map(r => r[0]?.transcript ?? '').join(' ').replace(/\s+/g, ' ').trim();
       const isFinal = parts.length > 0 && parts.every(r => r.isFinal !== false);
       if (!text) return;
-      if (!isFinal) { this.set({ state: 'recognizing', transcript: text }); this.armTimer(token); return; }
+      if (!isFinal) { this.set({ state: 'recognizing', transcript: text }); this.armTimer(); return; }
       finalHandled = true;
       void this.handleFinal(text, token);
     };
@@ -141,6 +144,7 @@ export class VoiceSession {
       }
     };
     this.rec = rec;
+    this.turnState = next;
     this.set({ state: this.permissionGranted ? next : 'requesting_permission', micActive: true, transcript: '', pendingText: null });
     try { rec.start(); } catch {
       // Browsers may refuse a start() that is not directly triggered by a user gesture: offer one tap to continue.
@@ -148,13 +152,16 @@ export class VoiceSession {
       this.set({ state: 'paused', pauseReason: 'needs_tap', micActive: false });
       return;
     }
-    this.armTimer(token);
+    if (freshTurn || this.timer === null) this.armTimer();
   }
 
-  private armTimer(token: number) {
+  /** One idle window per conversation turn. Silent restarts keep the same window, so listening can never run on unbounded. */
+  private armTimer() {
     if (this.timer !== null) this.d.clearTimer(this.timer);
     this.timer = this.d.setTimer(() => {
-      if (token !== this.gen) return;
+      this.timer = null;
+      if (!this.rec && this.s.state !== 'listening' && this.s.state !== 'recognizing' && this.s.state !== 'awaiting_clarification'
+          && this.s.state !== 'requesting_permission') return;
       this.stopRecognition();
       this.set({ state: 'paused', pauseReason: 'inactivity', micActive: false });
     }, LISTEN_TIMEOUT_MS);
@@ -163,10 +170,11 @@ export class VoiceSession {
   private onRecognitionError(code: string, token: number) {
     if (token !== this.gen) return;
     const kind = errorKind(code);
-    this.stopRecognition();
+    this.stopRecognition(kind !== 'no-speech');
     if (kind === 'aborted') return;                         // we stopped it ourselves
     if (kind === 'no-speech') {
-      if (this.restarts < MAX_AUTO_RESTARTS) { this.restarts++; this.listen(); return; }
+      if (this.restarts < MAX_AUTO_RESTARTS) { this.restarts++; this.listen(this.turnState, false); return; }
+      this.clearIdle();
       this.set({ state: 'paused', pauseReason: 'no_speech', micActive: false });
       return;
     }
@@ -255,11 +263,15 @@ export class VoiceSession {
     this.set({ state: 'idle', transcript: '', reply: null, error: null, notice: null });
   }
 
-  private stopRecognition() {
+  private clearIdle() {
+    if (this.timer !== null) { this.d.clearTimer(this.timer); this.timer = null; }
+  }
+
+  private stopRecognition(clearIdle = true) {
     const rec = this.rec;
     this.rec = null;
     this.gen++;                                             // any late event from the old recogniser is now stale
-    if (this.timer !== null) { this.d.clearTimer(this.timer); this.timer = null; }
+    if (clearIdle) this.clearIdle();
     if (rec) { try { (rec.abort ?? rec.stop).call(rec); } catch { /* already stopped */ } }
     if (this.s.micActive) this.set({ micActive: false });
   }

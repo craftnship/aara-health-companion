@@ -14,6 +14,8 @@ export type UtteranceLike = {
 export type SynthLike = {
   speak: (u: UtteranceLike) => void;
   cancel: () => void;
+  speaking?: boolean;
+  pending?: boolean;
   getVoices: () => VoiceLike[];
   addEventListener?: (type: 'voiceschanged', cb: () => void) => void;
   removeEventListener?: (type: 'voiceschanged', cb: () => void) => void;
@@ -91,7 +93,12 @@ export type SpeakOptions = {
   onMissingVoice?: () => void;
   onError?: (error: string) => void;
   onDone?: () => void;
+  /** Speech-end fallback timing (tests may shorten it). */
+  watchdog?: { startMs: number; intervalMs: number; quietPolls: number };
 };
+
+// Only the most recent speakAll() may report completion: an older, cancelled answer must never mark a newer one finished.
+let speechGeneration = 0;
 
 /**
  * Speak the complete text as a queue of utterances. Returns the utterances; the caller
@@ -108,6 +115,15 @@ export async function speakAll(opts: SpeakOptions): Promise<UtteranceLike[]> {
     opts.onMissingVoice?.();
     return [];
   }
+  const gen = ++speechGeneration;
+  let finished = false;
+  let timer: ReturnType<typeof setInterval> | null = null;
+  const finish = () => {
+    if (finished) return;
+    finished = true;
+    if (timer !== null) clearInterval(timer);
+    if (gen === speechGeneration) opts.onDone?.();
+  };
   const chunks = splitForSpeech(text);
   const utterances = chunks.map((chunk, i) => {
     const u = createUtterance(chunk);
@@ -115,12 +131,25 @@ export async function speakAll(opts: SpeakOptions): Promise<UtteranceLike[]> {
     u.rate = rate;
     if (voice) u.voice = voice;
     u.onerror = e => { if (e.error !== 'interrupted' && e.error !== 'canceled') opts.onError?.(e.error ?? 'unknown'); };
-    if (i === chunks.length - 1) u.onend = () => opts.onDone?.();
+    if (i === chunks.length - 1) u.onend = finish;
     return u;
   });
   // A speak() issued in the same tick as cancel() is sometimes dropped by Chrome.
   await new Promise(r => setTimeout(r, 50));
   utterances.forEach(u => synth.speak(u));
-  if (!utterances.length) opts.onDone?.();
+  if (!utterances.length) { finish(); return utterances; }
+  // AARA-UAT-002 fallback: some Chrome builds occasionally never fire the final utterance's "end" event, which would leave a
+  // voice session stuck in "Speaking". When the engine itself reports that nothing is speaking or queued for a short,
+  // sustained period, treat the answer as finished. Never fires while speech is still in progress.
+  if (typeof synth.speaking === 'boolean') {
+    const w = opts.watchdog ?? { startMs: 1200, intervalMs: 300, quietPolls: 3 };
+    const started = Date.now();
+    let quiet = 0;
+    timer = setInterval(() => {
+      if (finished || gen !== speechGeneration) { if (timer !== null) clearInterval(timer); return; }
+      quiet = synth.speaking || synth.pending ? 0 : quiet + 1;
+      if (quiet >= w.quietPolls && Date.now() - started >= w.startMs) finish();
+    }, w.intervalMs);
+  }
   return utterances;
 }

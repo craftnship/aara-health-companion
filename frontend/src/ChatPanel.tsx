@@ -42,8 +42,17 @@ function RecordCard({ r, s, formatTime, language }: { r: ChatRecord; s: ReturnTy
 /** The Ask Aara transcript: patient and Aara messages, reference cards, follow-ups, clarifications and confirmations. */
 export function ChatPanel(p: Props) {
   const s = chatStrings(p.language);
-  const endRef = useRef<HTMLDivElement | null>(null);
-  useEffect(() => { endRef.current?.scrollIntoView?.({ behavior: 'smooth', block: 'nearest' }); }, [p.messages.length]);
+  // AARA-UAT-002: keep the newest message visible by scrolling ONLY the transcript box. scrollIntoView() also scrolled the
+  // whole page on every turn, pushing the Voice Mode controls off-screen.
+  const boxRef = useRef<HTMLDivElement | null>(null);
+  useEffect(() => {
+    const box = boxRef.current;
+    if (!box) return;
+    const reduce = typeof matchMedia === 'function' && (matchMedia('(prefers-reduced-motion: reduce)').matches
+      || document.documentElement.classList.contains('reduce-motion'));
+    if (typeof box.scrollTo === 'function') box.scrollTo({ top: box.scrollHeight, behavior: reduce ? 'auto' : 'smooth' });
+    else box.scrollTop = box.scrollHeight;
+  }, [p.messages.length]);
 
   const actionButton = (a: ChatAction, m: ChatMessage) => {
     switch (a.type) {
@@ -58,7 +67,7 @@ export function ChatPanel(p: Props) {
     }
   };
 
-  return <div className="chat askChat" aria-live="polite" aria-busy={p.busy}>
+  return <div className="chat askChat" aria-live="polite" aria-busy={p.busy} ref={boxRef}>
     {p.messages.length === 0 && <p className="chatEmpty">{s.empty}</p>}
     {p.messages.map(m => {
       if (m.role === 'user') return <div key={m.id} className="bubble patient"><span className="who">{p.youLabel}</span><p lang={m.language}>{m.text}</p></div>;
@@ -81,6 +90,5 @@ export function ChatPanel(p: Props) {
         {m.resolved && m.responseType === 'confirmation' && <span className="muted">{s.done}</span>}
       </div>;
     })}
-    <div ref={endRef} />
   </div>;
 }

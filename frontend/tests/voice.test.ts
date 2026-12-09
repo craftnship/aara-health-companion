@@ -8,7 +8,7 @@ import { LISTEN_TIMEOUT_MS, MAX_AUTO_RESTARTS, VoiceSession, type LocalCommand, 
 import { DESTINATIONS, isDestination, localCommand } from '../src/voiceCommands.ts';
 import { VOICE_STRINGS, statusView, voiceActions, voiceStrings } from '../src/voiceUi.ts';
 import { VoiceMode } from '../src/VoiceMode.tsx';
-import { clampRate, loadVoices } from '../src/speech.ts';
+import { clampRate, loadVoices, speakAll, type UtteranceLike } from '../src/speech.ts';
 
 class FakeRec implements RecognitionLike {
   lang = ''; continuous = true; interimResults = false; maxAlternatives = 5;
@@ -333,4 +333,71 @@ test('speaking rate is clamped and voices that load later are awaited', async ()
   voices = [{ lang: 'ta-IN', name: 'Tamil' }];
   listener!();
   assert.deepEqual(await pending, [{ lang: 'ta-IN', name: 'Tamil' }]);
+});
+
+
+// --------------------------------------------------------------------------
+// AARA-UAT-002 regressions
+// --------------------------------------------------------------------------
+
+test('silent restarts share one idle window per turn (UAT-002)', () => {
+  const h = harness();
+  h.session.start(); h.last().onstart!();
+  assert.equal(h.timers.size, 1);
+  const first = [...h.timers.keys()][0];
+  for (let i = 0; i < 2; i++) { const r = h.last(); r.onerror!({ error: 'no-speech' }); r.onend!(); }
+  assert.equal(h.recs.length, 3, 'listening restarted silently');
+  assert.deepEqual([...h.timers.keys()], [first], 'the same idle window keeps running (not reset by silent restarts)');
+  [...h.timers.values()][0]();
+  assert.equal(h.session.snapshot.pauseReason, 'inactivity');
+  assert.equal(live(h.recs), 0);
+});
+
+test('a new conversation turn after speaking starts a fresh idle window (UAT-002)', async () => {
+  const h = harness();
+  h.session.start(); h.last().onstart!(); h.last().say('hello');
+  await h.flush();
+  assert.equal(h.timers.size, 0, 'no listening timer while processing or speaking');
+  h.spoken[0].cb.onDone();
+  assert.equal(h.timers.size, 1);
+  assert.equal(h.session.snapshot.state, 'listening');
+});
+
+test('speech-end fallback resumes the session if the browser never fires "end" (UAT-002)', async () => {
+  const spoken: UtteranceLike[] = [];
+  const synth = { speaking: false, pending: false, speak(u: UtteranceLike) { spoken.push(u); this.speaking = true; },
+    cancel() { this.speaking = false; }, getVoices: () => [{ lang: 'en-IN', name: 'en' }] };
+  let done = 0;
+  await speakAll({ synth, createUtterance: t => ({ text: t, lang: '', rate: 1, voice: null, onend: null, onerror: null }), text: 'One. Two.',
+    lang: 'en-IN', onDone: () => { done++; }, watchdog: { startMs: 60, intervalMs: 20, quietPolls: 2 } });
+  await new Promise(r => setTimeout(r, 150));
+  assert.equal(done, 0, 'never while the engine is still speaking');
+  synth.speaking = false;                                  // speech ended but no "end" event arrives
+  await new Promise(r => setTimeout(r, 150));
+  assert.equal(done, 1, 'completion reported exactly once');
+  spoken.at(-1)!.onend?.();                                // a late real event does not report twice
+  assert.equal(done, 1);
+});
+
+test('an older cancelled answer never reports completion for a newer one (UAT-002)', async () => {
+  const synth = { speaking: true, pending: false, speak() { this.speaking = true; }, cancel() {}, getVoices: () => [{ lang: 'en-IN', name: 'en' }] };
+  const make = (t: string): UtteranceLike => ({ text: t, lang: '', rate: 1, voice: null, onend: null, onerror: null });
+  let first = 0, second = 0;
+  const u1 = await speakAll({ synth, createUtterance: make, text: 'First.', lang: 'en-IN', onDone: () => { first++; }, watchdog: { startMs: 10, intervalMs: 10, quietPolls: 1 } });
+  await speakAll({ synth, createUtterance: make, text: 'Second.', lang: 'en-IN', onDone: () => { second++; }, watchdog: { startMs: 10, intervalMs: 10, quietPolls: 1 } });
+  u1.at(-1)!.onend?.();
+  synth.speaking = false;
+  await new Promise(r => setTimeout(r, 80));
+  assert.equal(first, 0, 'the superseded answer reports nothing');
+  assert.equal(second, 1);
+});
+
+test('Pause listening is offered only while the microphone is on (UAT-002)', () => {
+  const h = harness();
+  h.session.start(); h.last().onstart!();
+  assert.equal(voiceActions(h.session.snapshot).pause, true);
+  h.session.pause('user');
+  assert.equal(voiceActions(h.session.snapshot).pause, false);
+  assert.equal(voiceActions(h.session.snapshot).continue, true);
+  assert.equal(h.session.snapshot.micActive, false);
 });

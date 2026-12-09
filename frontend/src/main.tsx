@@ -261,7 +261,7 @@ function App(){
     {!voiceOpen&&<button className="mic" onClick={()=>{if(listening){stoppedByUserRef.current=true;recognition?.stop();setListening(false);}else startListening();}} aria-label={listening?t.stopListening:t.tapToSpeak}>{listening?t.stopListening:t.tapToSpeak}</button>}
     {!voiceOpen&&<button className="voiceOpen" onClick={openVoice}>{voiceStrings(language).open}</button>}
     {voiceOpen&&voiceSnap&&<VoiceMode language={language} snapshot={voiceSnap} rate={rate} navigatedTo={navigatedTo}
-     onStart={startVoice} onContinue={()=>{setNavigatedTo(null);voiceRef.current?.resume();}} onEnd={closeVoice}
+     onStart={startVoice} onContinue={()=>{setNavigatedTo(null);voiceRef.current?.resume();}} onPause={()=>voiceRef.current?.pause('user')} onEnd={closeVoice}
      onStopSpeaking={()=>voiceRef.current?.stopSpeaking()} onReplay={()=>voiceRef.current?.replay()}
      onTyping={()=>{closeVoice();setTimeout(()=>questionInputRef.current?.focus(),0);}}
      onHistory={()=>document.querySelector('.askChat')?.scrollIntoView?.({block:'start'})}

@@ -1017,3 +1017,34 @@ main button.danger:hover:not(:disabled){background:var(--danger-bg)}
 .facts>dt,.facts>dd{min-width:0}
 @media (max-width:560px){.facts{grid-template-columns:minmax(0,1fr)}.facts>dd{margin-left:0;margin-bottom:var(--space-2)}}
 @media (max-width:760px){html.text-large .facts{grid-template-columns:minmax(0,1fr)}html.text-large .facts>dd{margin-left:0;margin-bottom:var(--space-2)}}
+
+/* ---------------------------------------------------------------------------
+   AARA-UAT-002: pinned Voice Mode dock. Status and all voice controls stay visible at the top of Ask Aara while the
+   conversation scrolls; it never exceeds the viewport (scrolls internally if very tall) and sits below dialogs (z 50)
+   and above page content. On phones it stays clear of the fixed bottom navigation.
+--------------------------------------------------------------------------- */
+.voiceDock{position:sticky;top:8px;z-index:30;background:var(--surface);border:2px solid var(--teal-600);border-radius:var(--radius-lg);
+  padding:var(--space-3) var(--space-4);margin:14px 0 var(--space-3);box-shadow:0 10px 24px #173d3622;
+  max-height:calc(100vh - 16px);overflow-y:auto}
+.voiceDock .voiceHead h3{font-size:var(--fs-lg)}
+.voiceDock .voiceStatus{margin:var(--space-2) 0;padding:8px 12px;font-size:var(--fs-md)}
+.voiceDock .voicePrimary{min-height:56px;font-size:var(--fs-lg);margin:var(--space-2) 0}
+.voiceDock .voiceControls{margin:var(--space-2) 0 0;gap:6px}
+.voiceDock .voiceControls button{min-height:var(--touch);padding:6px 12px}
+.voiceDock+.voiceMode{margin-top:0;border-width:1px}
+.askChat{scroll-margin-top:var(--dock-space,0px)}
+@media (max-width:700px){
+  .voiceDock{top:0;margin-left:-8px;margin-right:-8px;padding:10px 12px;border-radius:0 0 var(--radius-md) var(--radius-md);
+    max-height:calc(100vh - var(--nav-space, 70px) - 8px)}
+  .voiceDock .voiceHead{display:none}
+  .voiceDock .voiceControls button{flex:1 1 auto}
+}
+@media (max-width:700px){
+  .voiceDock .voiceControls{display:grid;grid-template-columns:1fr 1fr;gap:6px}
+  .voiceDock .voiceControls button{font-size:.9rem;padding:6px 8px;line-height:1.2}
+  .voiceDock .voiceControls button.ghost{grid-column:1 / -1}
+  .voiceDock .voiceStatus{padding:6px 10px}
+}
+/* AARA-UAT-002: the transcript scrolls inside its own box, so the Ask Aara area opts out of browser scroll anchoring.
+   Otherwise Chrome shifts the page when the answer card changes height, unpinning the voice dock between turns. */
+.voice.card,.voice.card *{overflow-anchor:none}

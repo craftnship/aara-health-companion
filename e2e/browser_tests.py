@@ -325,14 +325,15 @@ def journey(run: Run, browser, base: str):
 
 SPEECH_MOCK = """
 (() => {
-  const S = window.__speech = { recs: [], spoken: [], starts: 0, cancels: 0, holdSpeech: false, micOpenWhileSpeaking: false, pending: [] };
+  const S = window.__speech = { recs: [], spoken: [], starts: 0, cancels: 0, holdSpeech: false, micOpenWhileSpeaking: false, pending: [], failNextStart: false };
   S.active = () => S.recs.filter(r => r.running).slice(-1)[0];
   S.say = text => { const r = S.active(); if (!r) return false; r.onresult && r.onresult({ results: [Object.assign([{ transcript: text }], { isFinal: true })] }); return true; };
   S.error = code => { const r = S.active(); if (!r) return false; r.running = false; r.onerror && r.onerror({ error: code }); r.onend && r.onend(); return true; };
   S.finishSpeech = () => { const p = S.pending.splice(0); p.forEach(u => u.onend && u.onend()); };
   class FakeRecognition {
     constructor() { this.lang = ''; this.running = false; this.onstart = this.onresult = this.onerror = this.onend = null; S.recs.push(this); }
-    start() { this.running = true; S.starts++; setTimeout(() => this.running && this.onstart && this.onstart(), 10); }
+    start() { if (S.failNextStart) { S.failNextStart = false; throw new Error('not allowed without a gesture'); }
+      this.running = true; S.starts++; setTimeout(() => this.running && this.onstart && this.onstart(), 10); }
     stop() { this.abort(); }
     abort() { if (!this.running) return; this.running = false; setTimeout(() => this.onend && this.onend(), 5); }
   }
@@ -517,6 +518,79 @@ def voice(run: Run, browser, base: str):
         assert len(chat_bodies) == n, "late recognition events after ending are ignored"
         page.get_by_role("radio", name="English").click()
     run.check(suite, "11 ending the session stops the microphone and ignores late events", end)
+
+    # AARA-UAT-002: natural multi-turn voice conversation without scrolling to find the controls.
+    VISIBLE = """(sel) => { const e = document.querySelector(sel); if (!e) return false; const r = e.getBoundingClientRect();
+        const nav = document.querySelector('.appNav'); const fixed = getComputedStyle(nav).position === 'fixed';
+        const bottom = fixed ? nav.getBoundingClientRect().top : innerHeight; return r.height > 0 && r.top >= 0 && r.bottom <= bottom + 1; }"""
+
+    def five_turns():
+        questions = ["Which medicines am I taking today?", "When should I take Metformin?", "When was that changed?",
+                     "Prepare a summary for my doctor", "What about the other one?"]      # includes a long multi-line answer
+        for vw, vh, large in ((1280, 900, False), (390, 844, False), (390, 844, True)):
+            c2 = browser.new_context(locale="en-IN", viewport={"width": vw, "height": vh}); c2.set_default_timeout(TIMEOUT)
+            c2.add_init_script(SPEECH_MOCK); pg = c2.new_page()
+            try:
+                pg.request.post(base + "/api/demo/reset-all", data={"confirm": True})
+                pg.goto(base + "/"); english(pg)
+                if large:
+                    pg.evaluate("document.documentElement.classList.add('text-large')")
+                pg.get_by_role("button", name="🎙 Voice mode").click()
+                pg.get_by_role("button", name="Start talking").click()
+                for n, q in enumerate(questions, 1):
+                    pg.wait_for_function("() => !!window.__speech.active()")
+                    y = pg.evaluate("scrollY")
+                    assert pg.evaluate(f"window.__speech.say({json.dumps(q)})")
+                    pg.wait_for_function(f"() => document.querySelectorAll('.askChat .bubble.aara:not(.thinking)').length >= {n}")
+                    pg.wait_for_function("() => !!window.__speech.active()")              # listening resumed after speaking
+                    pg.wait_for_timeout(400)                                               # any (former) smooth scrolling
+                    assert pg.evaluate("scrollY") == y, f"page scrolled on turn {n} at {vw}px{' large' if large else ''}"
+                    assert pg.evaluate(VISIBLE, "[data-testid=voice-status]"), f"status hidden after turn {n} ({vw}px)"
+                    expect(pg.get_by_test_id("voice-status")).to_contain_text("Listening")
+                    assert pg.evaluate(VISIBLE, ".voiceControls button"), f"controls hidden after turn {n} ({vw}px)"
+                assert pg.evaluate("window.__speech.micOpenWhileSpeaking") is False
+                box = pg.evaluate("(() => { const b = document.querySelector('.askChat'); return b.scrollHeight > b.clientHeight ? b.scrollTop > 0 : true; })()")
+                assert box, "the transcript itself scrolls to the newest message"
+            finally:
+                c2.close()
+    run.check(suite, "12 five spoken turns in a row: page never jumps; status and controls stay visible (desktop, phone, large text)", five_turns)
+
+    def pinned_controls():
+        c3 = browser.new_context(locale="en-IN", viewport={"width": 390, "height": 844}); c3.set_default_timeout(TIMEOUT)
+        c3.add_init_script(SPEECH_MOCK); pg = c3.new_page()
+        try:
+            pg.request.post(base + "/api/demo/reset-all", data={"confirm": True})
+            pg.goto(base + "/"); english(pg)
+            pg.get_by_role("button", name="🎙 Voice mode").click(); pg.get_by_role("button", name="Start talking").click()
+            for q in ("Which medicines am I taking today?", "Prepare a summary for my doctor"):
+                pg.wait_for_function("() => !!window.__speech.active()"); pg.evaluate(f"window.__speech.say({json.dumps(q)})")
+                pg.wait_for_function("() => !!window.__speech.active()")
+            pg.evaluate("window.scrollTo(0, document.documentElement.scrollHeight)"); pg.wait_for_timeout(200)
+            assert pg.evaluate(VISIBLE, "[data-testid=voice-status]"), "dock stays pinned while the patient scrolls the page"
+            pg.locator(".voiceControls").get_by_role("button", name=re.compile("Pause listening")).click()
+            expect(pg.get_by_test_id("voice-status")).to_contain_text("Paused")
+            assert pg.evaluate("!window.__speech.active()")
+            assert pg.evaluate(VISIBLE, ".voicePrimary"), "Continue is one visible tap away"
+            pg.locator(".voicePrimary").click(); pg.wait_for_function("() => !!window.__speech.active()")
+            # Browser refuses an automatic restart after the answer: one visible tap continues.
+            pg.evaluate("window.__speech.failNextStart = true")
+            pg.evaluate("window.__speech.say('When should I take Metformin?')")
+            expect(pg.get_by_test_id("voice-status")).to_contain_text("one more tap")
+            assert pg.evaluate(VISIBLE, ".voicePrimary")
+            pg.locator(".voicePrimary").click(); pg.wait_for_function("() => !!window.__speech.active()")
+            # Confirmation and urgent answers still pause listening, with Continue visible.
+            for q, text in (("What are the side effects of Metformin?", "Your confirmation is needed"), ("I have chest pain", "Paused")):
+                if not pg.evaluate("!!window.__speech.active()"):
+                    pg.locator(".voicePrimary").click(); pg.wait_for_function("() => !!window.__speech.active()")
+                pg.evaluate(f"window.__speech.say({json.dumps(q)})")
+                expect(pg.get_by_test_id("voice-status")).to_contain_text(text)
+                pg.wait_for_timeout(300)
+                assert pg.evaluate("!window.__speech.active()"), f"listening paused after: {q}"
+                assert pg.evaluate(VISIBLE, ".voicePrimary")
+            assert pg.evaluate("window.__speech.micOpenWhileSpeaking") is False
+        finally:
+            c3.close()
+    run.check(suite, "13 pinned controls: manual scroll, pause, refused restart, confirmation and urgent pauses keep Continue one tap away", pinned_controls)
     run.check(suite, "no browser console errors", lambda: _no_errors(console_errors))
     ctx.close()
 
