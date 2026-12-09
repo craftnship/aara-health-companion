@@ -577,7 +577,15 @@ def _bump(state, key) -> int:
     return state["attempts"][key]
 
 
-def start(patient: dict, language: str, now: datetime, text: Optional[str] = None, symptom: Optional[str] = None) -> tuple[dict, Reply]:
+def _record_assist(state, assist) -> list[str]:
+    """Store validated documentation from the experimental understanding layer; return supported symptoms it found.
+    `assist` is symptom_ai.SymptomUnderstanding (spans copied from the patient's words, already validated)."""
+    state.setdefault("documentation", []).append(assist.as_record())
+    return [c for c in assist.categories() if c in SYMPTOM_PATTERNS]
+
+
+def start(patient: dict, language: str, now: datetime, text: Optional[str] = None, symptom: Optional[str] = None,
+          assist=None) -> tuple[dict, Reply]:
     """Begin a conversation, optionally from the patient's first message."""
     state = new_state(patient, language, now)
     lang = _lang(language)
@@ -587,17 +595,26 @@ def start(patient: dict, language: str, now: datetime, text: Optional[str] = Non
         if present:
             return state, _escalate(state, present, lang, patient, now)
         found = detect_symptoms(text)
+        if assist is not None:
+            if assist.escalation_flags:          # the local rules re-checked the extracted words: escalate, never ignore
+                return state, _escalate(state, assist.escalation_flags, lang, patient, now)
+            found += [c for c in _record_assist(state, assist) if c not in found]
         symptom = symptom or (found[0] if found else None)
         state["additionalSymptoms"] = [s for s in found if s != symptom]
     if symptom:
         state["symptom"], state["stage"] = symptom, "ask_onset"
+        onset = assist and (assist.reported_onset or assist.reported_duration)
+        if onset:
+            # Onset already stated in the patient's own words: go straight to the warning-sign question (always asked).
+            state["answers"].update(onset=onset, stillPresent=parse_onset(onset)[1])
+            state["stage"] = "ask_red_flags"
     question = current_question(state, lang, patient)
     prefix = msg("no_cause", lang, patient) + " " if text and is_med_change_or_cause_question(text) else ""
     return state, _ask(state, prefix + question, lang, now)
 
 
 def step(state: dict, text: str, language: str, patient: dict, now: datetime,
-         medication_reply: Optional[Callable[[str, str], Optional[dict]]] = None) -> Reply:
+         medication_reply: Optional[Callable[[str, str], Optional[dict]]] = None, assist=None) -> Reply:
     """Advance an ACTIVE conversation with the patient's message."""
     if state["status"] != "active":
         raise ValueError("Conversation is not active")
@@ -613,6 +630,8 @@ def step(state: dict, text: str, language: str, patient: dict, now: datetime,
         result, flags = None, find_warning_signs(text)[0]
         if flags:
             result = "urgent"
+    if result != "urgent" and assist is not None and assist.escalation_flags:
+        result, flags = "urgent", assist.escalation_flags     # extra caution only; never used to lower urgency
     if result == "urgent":
         state["answers"]["redFlags"] = text if stage == "ask_red_flags" else state["answers"]["redFlags"]
         state["answers"]["redFlagsResult"] = "reported"
@@ -638,8 +657,12 @@ def step(state: dict, text: str, language: str, patient: dict, now: datetime,
                     + current_question(state, lang, patient), lang, now, event="clarify")
 
     # 5. Stage-specific handling.
+    # Experimental documentation assist: only for the symptom and onset questions, never the warning-sign question.
+    assisted = _record_assist(state, assist) if assist is not None and stage in ("ask_symptom", "ask_onset") else []
+
     if stage == "ask_symptom":
         found = detect_symptoms(text)
+        found += [c for c in assisted if c not in found]
         if found:
             state["symptom"], state["additionalSymptoms"], state["stage"] = found[0], found[1:], "ask_onset"
             return _ask(state, current_question(state, lang, patient), lang, now)
@@ -652,6 +675,9 @@ def step(state: dict, text: str, language: str, patient: dict, now: datetime,
 
     if stage == "ask_onset":
         status, still = parse_onset(text)
+        assisted_onset = assist and stage == "ask_onset" and (assist.reported_onset or assist.reported_duration)
+        if status != "answered" and assisted_onset:
+            status, still = "answered", parse_onset(assisted_onset)[1]
         if status == "answered":
             state["answers"].update(onset=text, stillPresent=still)
             state["stage"] = "ask_red_flags"
@@ -804,5 +830,58 @@ def build_summary(state: dict, patient: dict, language: str, now: datetime) -> d
         if flags:
             lines.append("Warning signs reported: " + ", ".join(flags))
         lines += [f"Outcome: {outcome}", DISCLAIMER_EN]
+    doc = merge_documentation(state.get("documentation"))
+    if doc and a["onset"]:
+        doc["missing"] = [m for m in doc["missing"] if m != "onset"]     # answered to the onset question
+    if doc:
+        fields["documentation"] = doc
+        lines[-1:-1] = _documentation_lines(doc, lang)      # before the disclaimer
     fields["text"] = "\n".join(lines)
     return fields
+
+
+DOC_HEADINGS = {
+    "en": ("Documented from the patient's own words (experimental assist; not a diagnosis)", "Duration", "Severity (patient's words)",
+           "Triggers (patient's words)", "Explicitly denied", "Not yet stated"),
+    "hi": ("मरीज़ के अपने शब्दों से दर्ज (प्रायोगिक सहायता; निदान नहीं)", "कितने समय से", "तीव्रता (मरीज़ के शब्द)", "किससे बढ़ता है (मरीज़ के शब्द)",
+           "साफ़ तौर पर मना किया", "अभी नहीं बताया"),
+    "ta": ("நோயாளியின் சொந்த வார்த்தைகளிலிருந்து பதிவு (சோதனை உதவி; நோய் கண்டறிதல் அல்ல)", "எவ்வளவு நாளாக", "தீவிரம் (நோயாளியின் வார்த்தைகள்)",
+           "எதனால் அதிகமாகிறது (நோயாளியின் வார்த்தைகள்)", "இல்லை என்று தெளிவாகச் சொன்னது", "இன்னும் சொல்லப்படவில்லை"),
+}
+DOC_FIELD_LABELS = {"onset": {"en": "onset", "hi": "शुरुआत", "ta": "தொடக்கம்"}, "duration": {"en": "duration", "hi": "अवधि", "ta": "கால அளவு"},
+                    "severity": {"en": "severity", "hi": "तीव्रता", "ta": "தீவிரம்"}, "triggers": {"en": "triggers", "hi": "कारण-स्थितियाँ", "ta": "தூண்டுதல்கள்"}}
+
+
+def merge_documentation(records) -> Optional[dict]:
+    """Combine validated per-turn documentation. Earlier statements are kept; nothing is inferred; gaps stay gaps."""
+    if not records:
+        return None
+    out = {"duration": None, "severity": None, "triggers": [], "negated": [], "missing": [], "providers": []}
+    stated = set()
+    for r in records:
+        out["duration"] = out["duration"] or r.get("duration")
+        out["severity"] = out["severity"] or r.get("severity")
+        out["triggers"] += [t for t in r.get("triggers") or [] if t not in out["triggers"]]
+        out["negated"] += [n["span"] for n in r.get("negated") or [] if n["span"] not in out["negated"]]
+        stated |= {f for f, v in (("onset", r.get("onset")), ("duration", r.get("duration")), ("severity", r.get("severity")),
+                                  ("triggers", r.get("triggers"))) if v}
+        if r.get("provider") not in out["providers"]:
+            out["providers"].append(r.get("provider"))
+    out["missing"] = [f for f in ("onset", "duration", "severity", "triggers") if f not in stated]
+    return out
+
+
+def _documentation_lines(doc: dict, lang: str) -> list[str]:
+    h = DOC_HEADINGS[lang]
+    lines = [h[0] + ":"]
+    if doc["duration"]:
+        lines.append(f"  {h[1]}: \"{doc['duration']}\"")
+    if doc["severity"]:
+        lines.append(f"  {h[2]}: \"{doc['severity']['span']}\"")
+    if doc["triggers"]:
+        lines.append(f"  {h[3]}: " + "; ".join(f'"{t}"' for t in doc["triggers"]))
+    if doc["negated"]:
+        lines.append(f"  {h[4]}: " + "; ".join(f'"{n}"' for n in doc["negated"]))
+    if doc["missing"]:
+        lines.append(f"  {h[5]}: " + ", ".join(DOC_FIELD_LABELS[m][lang] for m in doc["missing"]))
+    return lines

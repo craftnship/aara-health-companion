@@ -23,6 +23,7 @@ import chat_memory as mem
 import chronology
 import config
 import conversation as conv
+import symptom_ai
 import documents
 import health_profile as hp
 import hosting
@@ -1104,13 +1105,13 @@ def _conversation_payload(state, reply, language, transcript=None, summary=None)
             "summary": summary, "limitations": LIMITATIONS}
 
 
-def _start_conversation(conn, language, now, text=None, symptom=None):
+def _start_conversation(conn, language, now, text=None, symptom=None, assist=None):
     # One active conversation per patient: supersede any earlier one.
     for (old_id,) in conn.execute("SELECT id FROM conversations WHERE patient_id=? AND status='active'", (PATIENT["id"],)).fetchall():
         old = _load_conversation(conn, old_id)
         old["status"], old["stage"], old["updatedAt"] = "cancelled", "done", now.isoformat()
         _save_conversation(conn, old)
-    state, reply = conv.start(PATIENT, language, now, text=text, symptom=symptom)
+    state, reply = conv.start(PATIENT, language, now, text=text, symptom=symptom, assist=assist)
     _save_conversation(conn, state)
     return state, reply
 
@@ -1133,11 +1134,21 @@ def _active_or_error(conn, conversation_id):
     return state
 
 
+def _symptom_assist(text, language):
+    """EXPERIMENTAL (off by default): validated documentation fields for one message, or None when the feature is off.
+    Local warning-sign rules have already run; the provider gate (synthetic fixtures only, never hosted) is in symptom_ai."""
+    provider = symptom_ai.create_provider(hosted=hosting.is_hosted_demo())
+    if provider is None or conv.find_warning_signs(text)[0]:
+        return None
+    return symptom_ai.understand(text, language, provider=provider)
+
+
 def _continue(conn, state, text, language, now):
     confirmed, (profile, _) = _confirmed_today(conn, now), _load_profile(conn)
     meds, stopped = _active_meds(conn), schedule.medicines(conn, PATIENT["id"], status="discontinued")
+    assist = _symptom_assist(text, language) if state["stage"] in ("ask_symptom", "ask_onset") else None
     reply = conv.step(state, text, language, PATIENT, now,
-                      medication_reply=lambda t, l: _medication_reply(t, l, confirmed, profile, meds, stopped))
+                      medication_reply=lambda t, l: _medication_reply(t, l, confirmed, profile, meds, stopped), assist=assist)
     summary = _save_summary(conn, state, language, now) if reply.extra.get("saveSummary") else None
     _save_conversation(conn, state)
     return _conversation_payload(state, reply, language, transcript=text, summary=summary)
@@ -1157,8 +1168,10 @@ def _ask_core(conn, text, language, conversation_id, now, style="friendly"):
         recent = _recent_active_conversation(conn, now)
         if recent:
             return _continue(conn, recent, text, language, now)
-    if response["intent"] == "symptom":
-        state, reply = _start_conversation(conn, language, now, text=text)
+    assist = _symptom_assist(text, language) if response["intent"] in ("symptom", "unknown") else None
+    if response["intent"] == "symptom" or (assist and any(c in conv.SYMPTOM_PATTERNS for c in assist.categories())):
+        # The experimental assist can only START a symptom conversation (whose warning-sign question is always asked).
+        state, reply = _start_conversation(conn, language, now, text=text, assist=assist)
         return _conversation_payload(state, reply, language, transcript=text)
     safety_level = {"urgent": "urgent", "follow_up": "follow_up"}.get(response["safety"], "normal")
     return {"transcript": text, "language": language, "source": SOURCE, "mode": "no-key-demo", **response,

@@ -1,0 +1,3 @@
+# EXPERIMENTAL symptom-understanding provider only (branch experiment/symptom-ai). NOT needed to run Aara,
+# not installed in the Docker image, and never used on the hosted demo. See docs/symptom-ai.md.
+openai==3.66.0

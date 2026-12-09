@@ -178,6 +178,11 @@ def test_no_paid_or_network_dependencies():
             assert not re.search(r"^" + network, text, re.M), "google.genai must not be imported at module level"
             assert not re.search(r"(?:import|from)\s+(?:requests|httpx|openai|anthropic)\b", text)
             continue
+        if src.name == "symptom_ai.py":
+            # Experimental symptom understanding: the openai SDK only, lazily inside a function (off by default).
+            assert not re.search(r"^" + network, text, re.M), "openai must not be imported at module level"
+            assert not re.search(r"(?:import|from)\s+(?:requests|httpx|anthropic|google)\b", text)
+            continue
         assert not re.search(r"^\s*" + network, text, re.M), src.name
     for src in list((FRONTEND / "src").glob("*.ts*")) + [FRONTEND / "index.html"]:
         assert not re.search(r"https?://(?!localhost|127\.0\.0\.1)", src.read_text()), f"external URL in {src.name}"

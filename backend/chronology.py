@@ -65,7 +65,11 @@ def record_from_conversation(conn, patient_id, summary: dict, now: datetime) -> 
     if not summary.get("symptom"):
         return
     onset = summary.get("onsetReported")
+    doc = summary.get("documentation") or {}
+    level = (doc.get("severity") or {}).get("level")
     entry = SymptomEntry(symptom=summary.get("symptomLabel") or summary["symptom"], onsetText=onset if onset else None,
+                         duration=(doc.get("duration") or "")[:60] or None,
+                         severity=level if level in ("mild", "moderate", "severe") else "not_stated",
                          notes="; ".join(summary.get("additionalSymptoms") or []) or None)
     add_entry(conn, patient_id, entry, now, source="conversation", conversation_id=summary.get("conversationId"))
 
