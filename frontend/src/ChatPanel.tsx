@@ -39,20 +39,44 @@ function RecordCard({ r, s, formatTime, language }: { r: ChatRecord; s: ReturnTy
   return null;
 }
 
+/** Bring the newest confirmation buttons (or urgent message) in the transcript fully into view, once layout has settled.
+ *  Scroll margins keep it below the pinned Voice Mode dock and above the bottom navigation. Returns a cancel function. */
+export function revealLatestSafety(delayMs = 60): () => void {
+  const raf = typeof requestAnimationFrame === 'function' ? requestAnimationFrame : (f: () => void) => setTimeout(f, 16);
+  let cancelled = false;
+  const timer = setTimeout(() => raf(() => {
+    if (cancelled || typeof document === 'undefined') return;
+    const box = document.querySelector('.askChat');
+    const bubbles = box?.querySelectorAll('.bubble.aara');
+    const bubble = bubbles?.[bubbles.length - 1] as HTMLElement | undefined;
+    if (!bubble || !(bubble.classList.contains('confirm') || bubble.classList.contains('urgent'))) return;
+    const target = (bubble.querySelector('.confirmRow') as HTMLElement | null) ?? bubble;
+    target.scrollIntoView?.({ block: 'nearest', behavior: 'auto' });
+  }), delayMs);
+  return () => { cancelled = true; clearTimeout(timer); };
+}
+
 /** The Ask Aara transcript: patient and Aara messages, reference cards, follow-ups, clarifications and confirmations. */
 export function ChatPanel(p: Props) {
   const s = chatStrings(p.language);
   // AARA-UAT-002: keep the newest message visible by scrolling ONLY the transcript box. scrollIntoView() also scrolled the
   // whole page on every turn, pushing the Voice Mode controls off-screen.
   const boxRef = useRef<HTMLDivElement | null>(null);
+  const last = p.messages[p.messages.length - 1];
+  // Runs when a message is added AND when the "thinking" placeholder is replaced by the answer (same count, new last message).
   useEffect(() => {
     const box = boxRef.current;
     if (!box) return;
     const reduce = typeof matchMedia === 'function' && (matchMedia('(prefers-reduced-motion: reduce)').matches
       || document.documentElement.classList.contains('reduce-motion'));
-    if (typeof box.scrollTo === 'function') box.scrollTo({ top: box.scrollHeight, behavior: reduce ? 'auto' : 'smooth' });
+    const safety = Boolean(last && last.role === 'aara' && (last.responseType === 'confirmation' || last.responseType === 'urgent'));
+    if (typeof box.scrollTo === 'function') box.scrollTo({ top: box.scrollHeight, behavior: reduce || safety ? 'auto' : 'smooth' });
     else box.scrollTop = box.scrollHeight;
-  }, [p.messages.length]);
+    // A confirmation request or urgent safety advice must never sit out of sight: bring its buttons (or, for urgent advice,
+    // the message) into view once. Scroll margins keep it below the pinned Voice Mode controls and above the bottom bar.
+    if (!safety) return;
+    return revealLatestSafety();
+  }, [p.messages.length, last?.id, last?.role]);
 
   const actionButton = (a: ChatAction, m: ChatMessage) => {
     switch (a.type) {

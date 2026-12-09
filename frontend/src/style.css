@@ -1048,3 +1048,8 @@ main button.danger:hover:not(:disabled){background:var(--danger-bg)}
 /* AARA-UAT-002: the transcript scrolls inside its own box, so the Ask Aara area opts out of browser scroll anchoring.
    Otherwise Chrome shifts the page when the answer card changes height, unpinning the voice dock between turns. */
 .voice.card,.voice.card *{overflow-anchor:none}
+/* AARA-UAT-002 safety follow-up: messages scrolled into view land below the pinned dock and above the bottom bar. */
+.askChat .bubble{scroll-margin-top:var(--dock-space,0px);scroll-margin-bottom:calc(var(--nav-space,0px) + 12px)}
+.voiceUrgent{margin:var(--space-2) 0 0;padding:10px 12px;border:2px solid var(--danger-ink);border-radius:var(--radius-md);
+  background:var(--danger-bg);color:var(--danger-ink);font-weight:600;line-height:1.45}
+.askChat .confirmRow{scroll-margin-top:var(--dock-space,0px);scroll-margin-bottom:calc(var(--nav-space,0px) + 12px)}

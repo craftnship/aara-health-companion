@@ -19,7 +19,7 @@ import { PrescriptionScreen } from './PrescriptionScreen';
 import { medSourceLabel, rxStrings } from './rxUi';
 import { formatIsoDate, localized, profileStrings, type Item, type ProfileResponse } from './profileUi';
 import { LANGUAGES, instructionFor, patientName, readStoredLanguage, resolveLanguage, storeLanguage, strings, type Lang } from './i18n';
-import { ChatPanel } from './ChatPanel';
+import { ChatPanel, revealLatestSafety } from './ChatPanel';
 import { applyResponse, chatBody, chatStrings, emptyChat, failRequest, readChatId, restoreChat, retryRequest, startRequest, storeChatId, symptomActive, type ChatBody, type ChatResponse, type ChatState } from './chatUi';
 
 type Medicine = { id:string; name:string; strength:string; time:string; instruction:string; instruction_ta?:string; instruction_hi?:string; verified:boolean; verification?:string; confirmed_at:string|null };
@@ -108,7 +108,10 @@ function App(){
   return ()=>{document.removeEventListener('visibilitychange',onVis);window.removeEventListener('pagehide',onHide);voiceRef.current?.end();};
  },[]);
  // Leaving the Today screen (where Voice Mode lives) ends the voice session; the conversation itself is kept.
- useEffect(()=>{if(screen!=='ask')voiceRef.current?.end();},[screen]);   // leaving Ask Aara turns the microphone off
+ useEffect(()=>{if(screen!=='ask')voiceRef.current?.end();},[screen]);
+ // AARA-UAT-002: when Voice Mode pauses for a confirmation or urgent advice, its dock grows; re-reveal the safety message after that.
+ const voicePause=voiceSnap?.state==='awaiting_confirmation'?'confirm':voiceSnap?.state==='paused'&&voiceSnap.pauseReason==='urgent'?'urgent':null;
+ useEffect(()=>{if(voicePause)return revealLatestSafety(120);},[voicePause]);   // leaving Ask Aara turns the microphone off
  useEffect(()=>{
   if(!pendingSection)return;
   const el=document.getElementById(pendingSection);

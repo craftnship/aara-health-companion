@@ -591,6 +591,47 @@ def voice(run: Run, browser, base: str):
         finally:
             c3.close()
     run.check(suite, "13 pinned controls: manual scroll, pause, refused restart, confirmation and urgent pauses keep Continue one tap away", pinned_controls)
+
+    # The pinned dock must never cover the confirmation buttons or urgent guidance (narrow screens included).
+    UNCOVERED = """(sel) => { const els = [...document.querySelectorAll(sel)]; const e = els[els.length - 1]; if (!e) return false;
+        const r = e.getBoundingClientRect(); const x = r.left + r.width / 2, y = r.top + Math.min(r.height / 2, 20);
+        if (y < 0 || y > innerHeight) return false; const hit = document.elementFromPoint(x, y); return hit === e || e.contains(hit); }"""
+
+    def safety_in_view():
+        for vw, vh, large in ((320, 640, False), (390, 844, False), (390, 844, True), (1280, 900, False)):
+            tag = f"{vw}px{' large' if large else ''}"
+            c4 = browser.new_context(locale="en-IN", viewport={"width": vw, "height": vh}); c4.set_default_timeout(TIMEOUT)
+            c4.add_init_script(SPEECH_MOCK); pg = c4.new_page()
+            try:
+                pg.request.post(base + "/api/demo/reset-all", data={"confirm": True})
+                pg.goto(base + "/"); english(pg)
+                if large:
+                    pg.evaluate("document.documentElement.classList.add('text-large')")
+                pg.get_by_role("button", name="🎙 Voice mode").click(); pg.get_by_role("button", name="Start talking").click()
+                for q in ("Which medicines am I taking today?", "Prepare a summary for my doctor"):
+                    pg.wait_for_function("() => !!window.__speech.active()"); pg.evaluate(f"window.__speech.say({json.dumps(q)})")
+                pg.wait_for_function("() => !!window.__speech.active()")
+                pg.evaluate("window.__speech.say('What are the side effects of Metformin?')")
+                expect(pg.get_by_test_id("voice-status")).to_contain_text("Your confirmation is needed")
+                try:
+                    pg.wait_for_function(UNCOVERED, arg=".askChat .confirmRow button.primary", timeout=3000)
+                except Exception:
+                    raise AssertionError(f"'Yes, save it' hidden or covered by the pinned controls ({tag})")
+                assert pg.evaluate("!window.__speech.active()"), f"microphone off while confirming ({tag})"
+                pg.locator(".voicePrimary").click(); pg.wait_for_function("() => !!window.__speech.active()")
+                pg.evaluate("window.__speech.say('I have chest pain')")
+                expect(pg.get_by_test_id("voice-urgent")).to_contain_text("108")
+                try:
+                    pg.wait_for_function(UNCOVERED, arg="[data-testid=voice-urgent]", timeout=3000)
+                except Exception:
+                    raise AssertionError(f"urgent guidance hidden or covered ({tag})")
+                assert pg.evaluate(UNCOVERED, ".voicePrimary"), f"Continue not reachable after urgent ({tag})"
+                pg.wait_for_timeout(300)
+                assert pg.evaluate("!window.__speech.active()"), f"microphone stays off after urgent ({tag})"
+                assert pg.evaluate("window.__speech.micOpenWhileSpeaking") is False
+            finally:
+                c4.close()
+    run.check(suite, "14 confirmation buttons and urgent guidance are never covered by the pinned controls (320px, phone, large text, desktop)", safety_in_view)
     run.check(suite, "no browser console errors", lambda: _no_errors(console_errors))
     ctx.close()
 

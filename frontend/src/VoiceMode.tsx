@@ -51,6 +51,9 @@ export function VoiceMode(p: Props) {
         {p.navigatedTo && <p className="voiceDetail">{v.navigated(p.navigatedTo)}</p>}
       </div>
       {primary && <button className="voicePrimary" onClick={primary.on}>{primary.label}</button>}
+      {/* Urgent safety guidance is repeated inside the pinned dock so it can never be covered or scrolled out of sight. */}
+      {p.snapshot.reply && (p.snapshot.reply.responseType === 'urgent' || p.snapshot.reply.safetyLevel === 'urgent') && p.snapshot.state === 'paused'
+        && <p className="voiceUrgent" role="alert" lang={p.snapshot.reply.language} data-testid="voice-urgent">{p.snapshot.reply.text}</p>}
       <div className="voiceControls">
         {can.pause && <button onClick={p.onPause}>⏸ {v.pauseListening}</button>}
         {can.stopSpeaking && <button onClick={p.onStopSpeaking}>■ {v.stopSpeaking}</button>}
