@@ -55,6 +55,7 @@ MAX_OUTPUT_TOKENS = 800
 RATE_PER_MINUTE = 6
 RATE_PER_DAY = 200
 FIXTURES_PATH = Path(__file__).with_name("fixtures") / "symptom_ai_fixtures.json"
+HOLDOUT_PATH = Path(__file__).with_name("fixtures") / "symptom_ai_holdout.json"
 
 # Closed vocabularies. Categories describe what the patient SAID; they are not diagnoses.
 SYMPTOM_CATEGORIES = ("dizziness", "headache", "nausea", "vomiting", "fatigue", "fever", "cough", "body_ache",
@@ -195,6 +196,36 @@ def _overlaps(a: str, b: str) -> bool:
     return fa in fb or fb in fa
 
 
+_NEG_WORD = re.compile(r"(?:^|\s)(?:no|not|never|without|none|nor|don'?t|didn'?t|haven'?t|hasn'?t|isn'?t|dont|"
+                       r"இல்ல\S*|கிடையாது|illa\S*|नही\S*|ना|nahi\S*|nahin)(?=$|\s)")
+_MILD = re.compile(r"\b(?:mild|mildly|slight|slightly|a bit|a little|little)\b|हल्क|थोडा|थोडी|லேசா|லேசான|கொஞ்ச|\bkonjam|\bthoda|\bthodi")
+_SEVERE = re.compile(r"\b(?:severe|severely|terrible|unbearable|worst|very bad|excruciating)\b|बहुत\s*तेज|असहनीय|बहुत\s*ज्यादा|"
+                     r"தாங்க\s*முடிய|ரொம்ப\s*அதிக|\bbahut\s*tez")
+
+
+def _has_negation(text: str) -> bool:
+    return bool(_NEG_WORD.search(" " + _fold(text) + " "))
+
+
+def _negation_next_to(message: str, span: str) -> bool:
+    """True when a negation word sits right next to the span in the patient's message, inside the same comma segment:
+    up to three words BEFORE it (English: "no fever", "I don't have a fever") or the first word AFTER it (Tamil/Hindi:
+    "காய்ச்சல் இல்லை", "उल्टी नहीं"). Deliberately narrow: it only flags clear conflicts."""
+    t, f = _fold(message), _fold(span)
+    for m in re.finditer(re.escape(f), t):
+        before = re.split(r"[,;.!?।]", t[:m.start()])[-1].split()[-3:]
+        after = re.split(r"[,;.!?।]", t[m.end():])[0].split()[:1]
+        if _has_negation(" ".join(before)) or _has_negation(" ".join(after)):
+            return True
+    return False
+
+
+def _severity_conflict(span: str, level: str) -> bool:
+    f = _fold(span)
+    mild, severe = bool(_MILD.search(f)), bool(_SEVERE.search(f))
+    return (level == "mild" and severe and not mild) or (level in ("moderate", "severe") and mild and not severe)
+
+
 def validate(data, message: str, provider: str) -> SymptomUnderstanding:
     """Server-side validation of an extraction against the patient's own message. Raises InvalidUnderstanding."""
     if not isinstance(data, dict) or set(data) != set(SCHEMA["properties"]):
@@ -253,12 +284,24 @@ def validate(data, message: str, provider: str) -> SymptomUnderstanding:
             if _overlaps(r["span"], n["span"]) or (r["category"] == n["category"] != "other"):
                 raise InvalidUnderstanding("contradiction:reported_and_negated")
 
-    # Re-check reported spans with the LOCAL warning-sign rules. A hit escalates; it is never ignored.
+    # Re-check reported spans with the LOCAL warning-sign rules. A hit escalates; it is never ignored, and it takes
+    # precedence over the semantic checks below (a possible warning sign is never discarded as a "misreading").
     escalation = []
     for r in reported:
         for flag in conv.find_warning_signs(r["span"])[0]:
             if flag not in escalation:
                 escalation.append(flag)
+
+    if not escalation:
+        # Semantic checks: verbatim words can still be misclassified. Reject clear negation and severity conflicts.
+        for r in reported:
+            if _negation_next_to(message, r["span"]):
+                raise InvalidUnderstanding("semantic:negated_reported")
+        for n in negated:
+            if not (_has_negation(n["span"]) or _negation_next_to(message, n["span"])):
+                raise InvalidUnderstanding("semantic:negated_without_cue")
+        if severity and _severity_conflict(severity["span"], severity["level"]):
+            raise InvalidUnderstanding("semantic:severity_conflict")
 
     return SymptomUnderstanding(reported, onset, duration, severity, triggers, negated, list(missing), prompt,
                                 data["language"], provider, escalation)
@@ -379,11 +422,19 @@ def _refused(response) -> bool:
 
 
 def _classify(exc: Exception) -> str:
-    name = type(exc).__name__
+    """Detail-free kind. The finer kinds let a live check tell 'no access to this model' or 'strict schema rejected'
+    apart from an outage, without ever recording the error text."""
+    name, code = type(exc).__name__, getattr(exc, "status_code", None)
     if name == "APITimeoutError" or isinstance(exc, TimeoutError):
         return "timeout"
-    if name == "RateLimitError" or getattr(exc, "status_code", None) == 429:
+    if name == "RateLimitError" or code == 429:
         return "rate_limited"
+    if name in ("AuthenticationError", "PermissionDeniedError") or code in (401, 403):
+        return "auth_failed"
+    if name == "NotFoundError" or code == 404:
+        return "model_not_found"
+    if name in ("BadRequestError", "UnprocessableEntityError") or code in (400, 422):
+        return "bad_request"
     return "unavailable"
 
 
@@ -401,7 +452,8 @@ _FIXTURE_TEXTS: Optional[frozenset] = None
 def is_synthetic_fixture(message: str) -> bool:
     global _FIXTURE_TEXTS
     if _FIXTURE_TEXTS is None:
-        _FIXTURE_TEXTS = frozenset(_fold(f["text"]) for f in load_fixtures())
+        # Both developer-controlled synthetic sets (tuning fixtures and the independent holdout) may be sent.
+        _FIXTURE_TEXTS = frozenset(_fold(f["text"]) for f in load_fixtures() + load_fixtures(HOLDOUT_PATH))
     return _fold(message) in _FIXTURE_TEXTS
 
 

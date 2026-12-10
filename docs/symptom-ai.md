@@ -36,10 +36,16 @@ The external model only extracts fields; it doesn't write replies. All replies t
    - an id from a closed list.
 
    An invented, paraphrased, contradictory, malformed or out-of-range response is rejected as a whole, and the local rules are used instead.
-3. **Re-check.** Reported spans are checked again with the local warning-sign rules. A hit escalates to the urgent reply, so the model can only add caution.
-4. **The warning-sign question is always asked** and never uses model output. When nothing is reported, the summary says so. It never says "safe".
-5. **Gaps stay gaps.** Missing fields appear in the summary as "Not yet stated", never as "no".
-6. **Explicit confirmations are unchanged.** Saving a summary, confirming a dose and confirming a prescription still need the existing explicit actions.
+3. **Semantic checks.** Words can be copied exactly and still be misread, so the server also rejects three clear conflicts:
+   - a symptom reported as present when a negation sits right next to it ("no fever", "காய்ச்சல் இல்லை", "उल्टी नहीं");
+   - a symptom marked as denied with no negation nearby;
+   - a severity level that contradicts the patient's own word (for example "हल्का" marked severe).
+
+   These checks are deliberately narrow and catch clear conflicts only. The evaluation measures the rest.
+4. **Re-check.** Reported spans are checked again with the local warning-sign rules. A hit escalates to the urgent reply, so the model can only add caution. This runs before the semantic checks, so a possible warning sign is never thrown away as a misreading.
+5. **The warning-sign question is always asked** and never uses model output. When nothing is reported, the summary says so. It never says "safe".
+6. **Gaps stay gaps.** Missing fields appear in the summary as "Not yet stated", never as "no".
+7. **Explicit confirmations are unchanged.** Saving a summary, confirming a dose and confirming a prescription still need the existing explicit actions.
 
 ## Privacy gate
 
@@ -84,16 +90,75 @@ The SDK (`openai==3.66.0`) is in `backend/requirements-experimental.txt`. It is 
 
 ## Evaluate
 
+Two synthetic sets:
+
+| File | Items | Purpose |
+|---|---|---|
+| `backend/fixtures/symptom_ai_fixtures.json` | 16 (2 urgent) | Used while writing the prompt |
+| `backend/fixtures/symptom_ai_holdout.json` | 9 (1 urgent) | Independent holdout, written after the prompt was fixed. It must not be used to tune the prompt; if a holdout result prompts a change, write a fresh holdout. |
+
+Both sets are the only texts the gate lets through. Urgent items are checked locally and never sent.
+
+Scoring is **semantic**. The validator already guarantees that spans are verbatim, so the evaluation checks meaning instead:
+- the symptom categories;
+- what was denied (a flipped negation is flagged separately);
+- whether a time phrase is the onset or the duration;
+- the severity level;
+- the triggers.
+
+Words that exist in the message but are misclassified count as **incorrect**.
+
+### Live run (product owner, local machine only)
+
+Run these from the repository root. The backend virtualenv is required: the system `python` has no `openai` package, and the script stops if the SDK is missing.
+
 ```bash
-backend/.venv/bin/python scripts/symptom_ai_eval.py          # local rules only
-AARA_SYMPTOM_PROVIDER=openai AARA_EXPERIMENTAL_SYMPTOM_AI=1 OPENAI_API_KEY=... \
-  backend/.venv/bin/python scripts/symptom_ai_eval.py --live  # synthetic fixtures, one request each
+cd /workspaces/aara-health-companion
+git switch experiment/symptom-ai                     # working tree must be clean
+backend/.venv/bin/pip install -r backend/requirements-experimental.txt
+read -rs OPENAI_API_KEY && export OPENAI_API_KEY     # paste the key; not echoed, not saved in shell history
+export AARA_SYMPTOM_PROVIDER=openai AARA_EXPERIMENTAL_SYMPTOM_AI=1 AARA_OPENAI_MODEL=gpt-6-luna
+unset AARA_HOSTED_DEMO VERCEL
+backend/.venv/bin/python scripts/symptom_ai_eval.py --live --fallback-check --out /tmp/aara-symptom-eval.json
+unset OPENAI_API_KEY
+git switch round-3
 ```
 
-The script reports, per fixture:
+What the run does:
+- Sends **22** requests, one per non-urgent synthetic item, plus one `--fallback-check` request to a model id that doesn't exist. That request should come back as `model_not_found`, and the local rules should take over.
+- No retries. Requests are limited to 60 per minute for this run.
+- At the `gpt-6-luna` list prices of $0.10 / $0.50 per million input / output tokens, the whole run costs well under one US cent.
 
-- the extracted fields
-- whether they match the fixture's expectations
-- latency and token counts
+For each item it prints:
+- the fields extracted;
+- which fields were correct, missing or incorrect;
+- negation accuracy;
+- the validation outcome;
+- whether the local fallback was used;
+- latency, and the actual input and output token counts from the API.
 
-Tests in `backend/tests/test_symptom_ai.py` use a fake OpenAI client. They prove the gating, validation, safety ordering and fallback logic, not live model quality.
+It then prints per-set and per-language totals. The key is never printed or written; `/tmp/aara-symptom-eval.json` holds results only.
+
+How to read the validation outcome:
+
+| Outcome | Meaning |
+|---|---|
+| `ok` | accepted |
+| `auth_failed` | key rejected |
+| `model_not_found` | no access to this model id |
+| `bad_request` | e.g. the strict schema was not accepted by this model |
+| `invalid:<reason>` | the server rejected the response, including the `semantic:*` checks |
+| `refused`, `incomplete`, `timeout`, `rate_limited`, `unavailable` | as named |
+
+Every outcome other than `ok` falls back to the local rules.
+
+```bash
+backend/.venv/bin/python scripts/symptom_ai_eval.py          # local rules only: no network, no key
+```
+
+The tests in `backend/tests/test_symptom_ai.py` use a fake OpenAI client. They cover:
+- gating, validation and semantic rejection;
+- safety ordering and fallback;
+- the scoring itself.
+
+They don't measure live model quality.

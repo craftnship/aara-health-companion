@@ -326,7 +326,10 @@ def test_urgent_messages_never_reach_the_provider(fid):
 def test_model_cannot_downgrade_a_local_urgent_result():
     # Even an assist claiming chest pain is denied cannot stop the local escalation.
     msg = "I have chest pain and a headache"
-    denial = sai.validate(out([("a headache", "headache")], negated=[("chest pain", "other")], prompt="ask_onset"), msg, "openai")
+    # (validate() would already reject this denial: "chest pain" has no negation cue. Build it directly to test the engine.)
+    denial = sai.SymptomUnderstanding([{"span": "a headache", "category": "headache"}], None, None, None, [],
+                                      [{"span": "chest pain", "category": "other"}], ["onset", "duration", "severity", "triggers"],
+                                      "ask_onset", "en", "openai")
     state, reply = conv.start(main.PATIENT, "en-IN", NOW, text=msg, assist=denial)
     assert reply.safety_level == "urgent" and state["status"] == "escalated" and "108" in reply.reply
 
@@ -459,3 +462,102 @@ def test_chat_endpoint_uses_the_same_single_path(client, enabled):
     assert r.status_code == 200, r.text
     assert len(enabled.calls) == 1
     assert "diagnos" not in r.json()["answer"].lower()
+
+
+# --------------------------------------------------------------------------
+# Semantic validation: verbatim words that are misclassified are still rejected
+# --------------------------------------------------------------------------
+
+SEMANTIC = {
+    # A denied symptom reported as present ("no fever" -> fever).
+    "negated_reported_en": ("en-multi-negated", lambda d: d.update(
+        reported_symptoms=d["reported_symptoms"] + [{"span": "fever", "category": "fever"}],
+        explicitly_negated_symptoms=[{"span": "vomiting", "category": "vomiting"}]), "semantic:negated_reported"),
+    "negated_reported_ta": ("ta-headache-no-fever", lambda d: d.update(
+        reported_symptoms=d["reported_symptoms"] + [{"span": "காய்ச்சல்", "category": "fever"}], explicitly_negated_symptoms=[]),
+        "semantic:negated_reported"),
+    "negated_reported_hi": ("hi-headache-no-vomit", lambda d: d.update(
+        reported_symptoms=d["reported_symptoms"] + [{"span": "उल्टी", "category": "vomiting"}], explicitly_negated_symptoms=[]),
+        "semantic:negated_reported"),
+    # A reported symptom marked as denied, with no negation anywhere near it.
+    "denied_without_cue": ("en-dizzy-morning", lambda d: d.update(
+        reported_symptoms=[], explicitly_negated_symptoms=[{"span": "feeling dizzy", "category": "dizziness"}]),
+        "semantic:negated_without_cue"),
+    # "हल्का" (mild) labelled severe.
+    "severity_mild_as_severe": ("hi-headache-no-vomit", lambda d: d["reported_severity"].update(level="severe"),
+                                "semantic:severity_conflict"),
+}
+
+
+@pytest.mark.parametrize("case", sorted(SEMANTIC))
+def test_semantic_misclassification_is_rejected(case):
+    fid, mutate, reason = SEMANTIC[case]
+    result, _, p = _bad(fid, mutate)
+    assert result.provider == "local_fallback" and p.last_stats.outcome == "invalid:" + reason
+
+
+@pytest.mark.parametrize("message,span", [("दो रातों से नींद नहीं आ रही, बुखार नहीं है।", "नींद नहीं आ रही"),
+                                          ("ரெண்டு நாளா ரொம்ப சோர்வா இருக்கு, சாப்பிட பிடிக்கல.", "சாப்பிட பிடிக்கல"),
+                                          ("நேத்து ராத்திரியிலிருந்து தலைவலி, காய்ச்சல் இல்லை.", "தலைவலி"),
+                                          ("Terrible body aches since Monday, I can barely get out of bed.", "Terrible body aches")])
+def test_negation_check_does_not_flag_symptoms_described_with_a_negative_or_next_to_another_denial(message, span):
+    assert not sai._negation_next_to(message, span)
+
+
+def test_a_possible_warning_sign_is_escalated_not_discarded_as_a_misreading():
+    # "no chest pain" reported as chest pain: the local recheck escalates; the semantic check never removes caution.
+    assist = sai.validate(out([("chest pain", "other"), ("headache", "headache")], prompt="ask_onset"),
+                          "no chest pain, just headache", "openai")
+    assert assist.escalation_flags == ["chest_pain"]
+
+
+class _Status(Exception):
+    def __init__(self, code):
+        super().__init__("x")
+        self.status_code = code
+
+
+@pytest.mark.parametrize("code,kind", [(401, "auth_failed"), (403, "auth_failed"), (404, "model_not_found"),
+                                       (400, "bad_request"), (422, "bad_request"), (429, "rate_limited"), (503, "unavailable")])
+def test_api_errors_are_classified_without_details(code, kind):
+    result, _, p = run("en-missing-info", error=_Status(code))
+    assert p.last_stats.outcome == kind and result.provider == "local_fallback"
+
+
+def test_holdout_is_gated_like_the_fixtures_and_its_urgent_item_is_never_sent():
+    holdout = {f["id"]: f for f in sai.load_fixtures(sai.HOLDOUT_PATH)}
+    assert len(holdout) >= 8
+    assert not set(holdout) & set(FIX)
+    assert all(sai.is_synthetic_fixture(f["text"]) for f in holdout.values())
+    p, fake = provider(response(GOOD["en-missing-info"]))
+    sai.understand(holdout["h-urgent-hindi"]["text"], "hi-IN", provider=p, limiter=sai.RateLimiter())
+    assert fake.calls == []
+
+
+# --------------------------------------------------------------------------
+# Evaluation scoring is semantic: verbatim words with the wrong meaning do not count as correct
+# --------------------------------------------------------------------------
+
+def _eval_module():
+    import importlib.util
+    from pathlib import Path
+    spec = importlib.util.spec_from_file_location("symptom_ai_eval", Path(__file__).resolve().parents[2] / "scripts" / "symptom_ai_eval.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def test_eval_scores_meaning_not_word_presence():
+    ev = _eval_module()
+    good = sai.validate(GOOD["hi-headache-no-vomit"], FIX["hi-headache-no-vomit"]["text"], "openai")
+    s = ev.score(good, FIX["hi-headache-no-vomit"]["expect"])
+    assert not s["missing"] and not s["incorrect"] and s["negation_accuracy"] == 1.0
+    # Same verbatim words, wrong meanings: the time phrase as a trigger, the denial dropped, severity misread.
+    wrong = sai.SymptomUnderstanding([{"span": "सिरदर्द", "category": "headache"}], None, None,
+                                     {"span": "हल्का", "level": "moderate"}, ["दो दिन से"], [], ["onset", "duration"], None, "hi", "openai")
+    s = ev.score(wrong, FIX["hi-headache-no-vomit"]["expect"])
+    assert any(m.startswith("negated") for m in s["missing"]) and any(m.startswith("duration") for m in s["missing"])
+    assert any(i.startswith("severity") for i in s["incorrect"]) and any(i.startswith("triggers") for i in s["incorrect"])
+    flipped = sai.SymptomUnderstanding([{"span": "सिरदर्द", "category": "headache"}, {"span": "उल्टी", "category": "vomiting"}],
+                                       None, "दो दिन से", {"span": "हल्का", "level": "mild"}, [], [], ["onset", "triggers"], None, "hi", "openai")
+    assert ev.score(flipped, FIX["hi-headache-no-vomit"]["expect"])["notes"] == ["NEGATION FLIPPED: ['vomiting']"]

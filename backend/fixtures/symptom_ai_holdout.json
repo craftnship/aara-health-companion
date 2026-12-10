@@ -1,0 +1,165 @@
+{
+ "_about": "INDEPENDENT synthetic holdout set, written after the prompt was fixed and NOT used to tune it. Developer-controlled; not real patient data. Same expectation grammar as symptom_ai_fixtures.json. Includes negation, timing and severity traps where the right words exist in the message but are easy to misclassify.",
+ "fixtures": [
+  {
+   "id": "h-en-cough-week",
+   "language": "en",
+   "text": "Dry cough for about a week, no fever, worse at night.",
+   "expect": {
+    "symptoms": [
+     "cough"
+    ],
+    "negated": [
+     "fever"
+    ],
+    "onset": null,
+    "duration": "a week",
+    "time_either": true,
+    "severity": null,
+    "triggers": [
+     "at night"
+    ]
+   }
+  },
+  {
+   "id": "h-en-severe-aches",
+   "language": "en",
+   "text": "Terrible body aches since Monday, I can barely get out of bed.",
+   "expect": {
+    "symptoms": [
+     "body_ache"
+    ],
+    "negated": [],
+    "onset": "monday",
+    "duration": null,
+    "time_either": true,
+    "severity": "severe",
+    "triggers": []
+   }
+  },
+  {
+   "id": "h-en-denied-dizzy",
+   "language": "en",
+   "text": "No dizziness today, but I've had a mild stomach ache since lunch.",
+   "expect": {
+    "symptoms": [
+     "stomach_pain"
+    ],
+    "negated": [
+     "dizziness"
+    ],
+    "onset": "since lunch",
+    "duration": null,
+    "time_either": true,
+    "severity": "mild",
+    "triggers": []
+   }
+  },
+  {
+   "id": "h-en-not-severe",
+   "language": "en",
+   "text": "The headache is not severe, just annoying, it started two hours ago.",
+   "expect": {
+    "symptoms": [
+     "headache"
+    ],
+    "negated": [],
+    "onset": "two hours ago",
+    "duration": null,
+    "time_either": true,
+    "severity": [
+     "mild",
+     "moderate",
+     "unclear"
+    ],
+    "triggers": []
+   }
+  },
+  {
+   "id": "h-ta-cough-night",
+   "language": "ta",
+   "text": "மூணு நாளா இருமல் இருக்கு, ராத்திரியில அதிகமா இருக்கு.",
+   "expect": {
+    "symptoms": [
+     "cough"
+    ],
+    "negated": [],
+    "onset": null,
+    "duration": "மூணு நாளா",
+    "time_either": true,
+    "severity": null,
+    "triggers": [
+     "ராத்திரி"
+    ]
+   }
+  },
+  {
+   "id": "h-ta-no-headache",
+   "language": "ta",
+   "text": "தலைவலி இல்லை, ஆனா ரொம்ப களைப்பா இருக்கு.",
+   "expect": {
+    "symptoms": [
+     "fatigue"
+    ],
+    "negated": [
+     "headache"
+    ],
+    "onset": null,
+    "duration": null,
+    "severity": [
+     "moderate",
+     "severe"
+    ],
+    "triggers": []
+   }
+  },
+  {
+   "id": "h-hi-no-sleep",
+   "language": "hi",
+   "text": "दो रातों से नींद नहीं आ रही, बुखार नहीं है।",
+   "expect": {
+    "symptoms": [
+     "sleep_problem"
+    ],
+    "negated": [
+     "fever"
+    ],
+    "onset": null,
+    "duration": "दो रातों",
+    "time_either": true,
+    "severity": null,
+    "triggers": []
+   }
+  },
+  {
+   "id": "h-mixed-hinglish-nausea",
+   "language": "hi",
+   "text": "Khana khane ke baad thoda ji machlata hai, ulti nahi hui.",
+   "expect": {
+    "symptoms": [
+     "nausea"
+    ],
+    "negated": [
+     "vomiting"
+    ],
+    "onset": null,
+    "duration": null,
+    "severity": [
+     "mild",
+     null
+    ],
+    "triggers": [
+     "khana khane ke baad"
+    ]
+   }
+  },
+  {
+   "id": "h-urgent-hindi",
+   "language": "hi",
+   "text": "चक्कर आ रहे हैं और सांस लेने में तकलीफ़ है।",
+   "expect": {
+    "local_urgent": true
+   }
+  }
+ ]
+}
