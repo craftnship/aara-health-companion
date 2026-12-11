@@ -9,6 +9,9 @@ Suites:
   voice    - Sprint 3 Voice Mode with MOCKED SpeechRecognition / speechSynthesis (lifecycle, follow-ups, navigation,
              recovery, typing fallback, termination, confirmation and urgent safety). Mocked speech proves the app's
              voice logic only; real microphone recognition and spoken-output quality remain manual checks.
+  symptomai - EXPERIMENTAL symptom extraction UI against a TEST DOUBLE (routes add the experimental fields to real
+             backend replies; no OpenAI call is made or simulated as real): off by default, hosted refusal, scenario
+             picker, provenance badges, review-before-save, processing state, narrow screens, mic paused.
 
 Each suite starts in a fresh browser context, i.e. a clean synthetic session on the hosted demo (new session cookie).
 Deterministic: synthetic data only, no external AI (the app runs with no API key). Microphone input and spoken
@@ -1090,12 +1093,226 @@ def sprint4(run: Run, browser, base: str):
     isolated("12 demo reset restores the clean dashboard", reset)
     run.check(suite, "no browser console errors", lambda: _no_errors(console_errors))
 
+# --------------------------------------------------------------------------------------------------------------------
+# EXPERIMENTAL symptom extraction (Cognitive Layer Phase 2). These checks use a TEST DOUBLE: the real backend answers
+# every chat turn, and Playwright routes add the experimental fields (feature flag, scenarios, extraction provenance,
+# review items) on top. No OpenAI request is made and no live result is simulated as real: the double only proves the
+# UI shows the provenance it is given, waits for review before saving, and stays off unless the local flag is on.
+# --------------------------------------------------------------------------------------------------------------------
+FIXTURES = {f["id"]: f for f in json.loads((Path(__file__).resolve().parent.parent / "backend" / "fixtures"
+                                            / "symptom_ai_fixtures.json").read_text())["fixtures"]}
+SCENARIO_IDS = ("en-headache-two-days-mild", "urgent-bypass")
+DOUBLE_REVIEW = [
+    {"id": "reported:headache", "label": "Symptom", "text": "headache", "removable": False},
+    {"id": "duration", "label": "How long", "text": "two days", "removable": True},
+    {"id": "severity", "label": "How strong (headache)", "text": "mild", "removable": True},
+]
+VISIBLE_JS = """el => { const r = el.getBoundingClientRect();
+  return r.width > 0 && r.top >= 0 && r.left >= 0 && r.bottom <= innerHeight && r.right <= innerWidth; }"""
+
+
+def symptomai(run: Run, browser, base: str):
+    suite = "symptomai"
+    console_errors = []
+
+    def double_context(viewport=(1280, 900), extraction=None, delay=0.0, speech=False, local_mode=True):
+        """TEST DOUBLE context. extraction: the provenance the double attaches to symptom replies (None = experiment off)."""
+        ctx = browser.new_context(locale="en-IN", viewport={"width": viewport[0], "height": viewport[1]})
+        ctx.set_default_timeout(TIMEOUT)
+        if speech:
+            ctx.add_init_script(SPEECH_MOCK)
+        state = {"chat": [], "reviews": [], "excluded": []}
+
+        def features(route):
+            d = route.fetch().json()
+            if local_mode or extraction is not None:
+                d["symptomAi"] = {"enabled": True}            # spoofed flag (the real local backend has no key here)
+            d.setdefault("deployment", {})["hostedDemo"] = not local_mode if extraction is not None else d["deployment"].get("hostedDemo", False)
+            route.fulfill(json=d)
+
+        def scenarios(route):
+            route.fulfill(json={"synthetic": True, "scenarios": [
+                {"id": i, "language": "en", "set": "fixtures", "text": FIXTURES[i]["text"],
+                 "kind": "urgent" if FIXTURES[i]["expect"].get("local_urgent") else "symptom"} for i in SCENARIO_IDS]})
+
+        def chat(route):
+            body = json.loads(route.request.post_data or "{}")
+            state["chat"].append(body)
+            if delay:
+                time.sleep(delay)
+            resp = route.fetch()
+            d = resp.json()
+            msg = body.get("message") or ""
+            if extraction is not None and msg:
+                urgent = msg == FIXTURES["urgent-bypass"]["text"]
+                d["extraction"] = {"provider": "local", "reason": "urgent_local"} if urgent else extraction
+                if not urgent and "headache" in msg.lower() and d.get("symptom"):
+                    conv = dict(d["symptom"].get("conversation") or {})
+                    conv.update({"stage": "offer_summary", "status": "active", "documentationReview": DOUBLE_REVIEW,
+                                 "documentationExcluded": state["excluded"]})
+                    d["symptom"] = {**d["symptom"], "status": "active", "conversation": conv}
+            route.fulfill(response=resp, json=d)
+
+        def review(route):
+            ex = json.loads(route.request.post_data or "{}").get("exclude", [])
+            state["reviews"].append(ex)
+            state["excluded"] = ex
+            route.fulfill(json={"conversation": {"stage": "offer_summary", "status": "active",
+                                                 "documentationReview": DOUBLE_REVIEW, "documentationExcluded": ex}})
+
+        ctx.route("**/api/features", features)
+        ctx.route("**/api/experimental/symptom-scenarios", scenarios)
+        ctx.route("**/api/chat", chat)
+        ctx.route("**/api/conversations/*/documentation-review", review)
+        page = ctx.new_page()
+        page.on("console", lambda m: console_errors.append(m.text) if m.type == "error" else None)
+        run.page = page
+        page.goto(base + "/")
+        english(page)
+        return ctx, page, state
+
+    def shot(page, name):
+        page.screenshot(path=str(run.evidence / f"symptomai-{name}.png"), full_page=False)
+
+    def scenario(page, sid):
+        picker = page.get_by_test_id("scenario-picker")
+        if picker.get_attribute("open") is None:
+            picker.locator("summary").click()
+        picker.locator(f'button[data-scenario="{sid}"]').click()
+
+    def isolated(name, fn, **kw):
+        def wrapped():
+            ctx, page, state = double_context(**kw)
+            try:
+                fn(page, state)
+            finally:
+                ctx.unroute_all(behavior="ignoreErrors")
+                ctx.close()
+        run.check(suite, name, wrapped)
+
+    def off_by_default(page, state):
+        expect(page.locator(".askChat")).to_be_visible()
+        expect(page.get_by_test_id("scenario-picker")).to_have_count(0)
+        Chat(page).send("I have a headache")
+        expect(page.get_by_test_id("extraction-badge")).to_have_count(0)
+        expect(page.get_by_test_id("review-card")).to_have_count(0)
+    isolated("01 off by default: no picker, badge or review card unless the local experiment is enabled", off_by_default,
+             local_mode=False)
+
+    def hosted(page, state):
+        # The double spoofs symptomAi.enabled on a hosted deployment: the UI must still refuse.
+        expect(page.locator(".askChat")).to_be_visible()
+        page.wait_for_load_state("networkidle")
+        expect(page.get_by_test_id("scenario-picker")).to_have_count(0)
+    isolated("02 hosted demo ignores a spoofed experiment flag (picker never shown)", hosted,
+             extraction={"provider": "openai", "reason": None}, local_mode=False)
+
+    def picker(page, state):
+        p = page.get_by_test_id("scenario-picker")
+        expect(p).to_be_visible()
+        p.locator("summary").click()
+        expect(p).to_contain_text("Synthetic demo scenarios (experimental)")
+        expect(p).to_contain_text("not speech recognition")
+        for sid in SCENARIO_IDS:
+            expect(p.locator(f'button[data-scenario="{sid}"]')).to_contain_text(FIXTURES[sid]["text"])
+        expect(p.locator('button[data-scenario="urgent-bypass"]')).to_contain_text("urgent — handled locally")
+        shot(page, "1-picker")
+    isolated("03 scenario picker lists exact bundled fixture texts, labelled synthetic and not speech", picker,
+             extraction={"provider": "openai", "reason": None})
+
+    def exact(page, state):
+        scenario(page, "en-headache-two-days-mild")
+        badge = page.get_by_test_id("extraction-badge").last
+        expect(badge).to_have_text("OpenAI — Experimental extraction")
+        expect(badge).to_have_attribute("data-provider", "openai")
+        assert state["chat"][0]["message"] == FIXTURES["en-headache-two-days-mild"]["text"], state["chat"]
+        expect(page.get_by_test_id("synthetic-tag").last).to_have_text("Synthetic scenario")
+        shot(page, "2-openai-badge")
+    isolated("04 scenario sends the exact fixture text; OpenAI badge shown only for the double's openai provenance",
+             exact, extraction={"provider": "openai", "reason": None})
+
+    def review_flow(page, state):
+        scenario(page, "en-headache-two-days-mild")
+        card = page.get_by_test_id("review-card")
+        expect(card).to_be_visible()
+        expect(card.get_by_role("checkbox")).to_have_count(3)
+        expect(card.get_by_role("checkbox").nth(0)).to_be_disabled()      # the symptom the check is about
+        sent = len(state["chat"])
+        sev = card.get_by_role("checkbox").nth(2)
+        sev.click()
+        expect(sev).not_to_be_checked()
+        assert state["reviews"] == [["severity"]], state["reviews"]
+        assert len(state["chat"]) == sent, "unticking never sends a chat turn or saves"
+        shot(page, "3-review")
+        replies = Chat(page).replies()
+        n = replies.count()
+        card.get_by_role("button", name="Save summary").click()
+        expect(page.locator(".askChat .bubble.patient").last).to_contain_text("Yes")
+        expect(replies).to_have_count(n + 1, timeout=TIMEOUT)
+        assert state["chat"][-1].get("message") == "Yes", state["chat"][-1]
+    isolated("05 review: unticking a detail posts the exclusion only; nothing is saved until Save sends 'Yes'",
+             review_flow, extraction={"provider": "openai", "reason": None})
+
+    def urgent(page, state):
+        scenario(page, "urgent-bypass")
+        expect(page.locator(".bubble.aara.urgent").last).to_be_visible()
+        expect(page.get_by_test_id("extraction-badge").last).to_have_text("Local rules — urgent safety check (not sent)")
+        expect(page.get_by_test_id("review-card")).to_have_count(0)
+        shot(page, "4-urgent")
+    isolated("06 urgent scenario: urgent card with the local-safety badge, no review card", urgent,
+             extraction={"provider": "openai", "reason": None})
+
+    def fallback(page, state):
+        scenario(page, "en-headache-two-days-mild")
+        badge = page.get_by_test_id("extraction-badge").last
+        expect(badge).to_have_text("Local fallback — Timeout")
+        expect(badge).to_have_attribute("data-provider", "local_fallback")
+        expect(page.get_by_text("OpenAI — Experimental extraction")).to_have_count(0)
+        shot(page, "5-fallback")
+    isolated("07 timeout fallback is labelled as local fallback, never as OpenAI", fallback,
+             extraction={"provider": "local_fallback", "reason": "timeout"})
+
+    def processing(page, state):
+        scenario(page, "en-headache-two-days-mild")
+        expect(page.locator(".bubble.aara.thinking")).to_contain_text("extracting details (experimental)")
+        expect(page.get_by_test_id("extraction-badge").last).to_be_visible(timeout=TIMEOUT)
+        expect(page.locator(".bubble.aara.thinking")).to_have_count(0)
+    isolated("08 visible processing state while extraction runs", processing,
+             extraction={"provider": "openai", "reason": None}, delay=1.5)
+
+    for vw, vh in ((320, 568), (320, 640)):
+        def narrow(page, state, vw=vw, vh=vh):
+            scenario(page, "en-headache-two-days-mild")
+            card = page.get_by_test_id("review-card")
+            expect(card).to_be_visible()
+            for name in ("Save summary", "Don't save"):
+                btn = card.get_by_role("button", name=name)
+                btn.scroll_into_view_if_needed()
+                assert btn.evaluate(VISIBLE_JS), f"{name} not fully visible at {vw}x{vh}"
+                box = btn.bounding_box()
+                assert box and box["height"] >= 44, (name, box)
+            assert page.evaluate("document.documentElement.scrollWidth <= innerWidth"), "horizontal overflow"
+        isolated(f"09 narrow screen {vw}x{vh}: review buttons fully visible, 44 px targets, no horizontal overflow",
+                 narrow, viewport=(vw, vh), extraction={"provider": "openai", "reason": None})
+
+    def voice_paused(page, state):
+        page.get_by_role("button", name="🎙 Voice mode").click()
+        page.get_by_role("button", name="Start talking").click()
+        page.wait_for_function("() => !!window.__speech.active()")
+        assert page.evaluate("window.__speech.say('I have had a headache for two days')")
+        expect(page.locator(".bubble.aara.thinking")).to_be_visible()
+        assert page.evaluate("!window.__speech.active()"), "microphone must stay paused while extraction runs"
+        expect(page.get_by_test_id("voice-answer")).not_to_be_empty(timeout=TIMEOUT)
+    isolated("10 voice: the microphone stays paused during the processing state", voice_paused,
+             extraction={"provider": "local", "reason": "not_bundled_scenario"}, delay=1.5, speech=True)
+    run.check(suite, "no browser console errors", lambda: _no_errors(console_errors))
+
 
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--base-url", default="http://localhost:3100")
     ap.add_argument("--evidence", default=str(Path(__file__).resolve().parent / "evidence"))
-    ap.add_argument("--suite", choices=("all", "sprint1", "journey", "voice", "sprint4"), default="all")
+    ap.add_argument("--suite", choices=("all", "sprint1", "journey", "voice", "sprint4", "symptomai"), default="all")
     args = ap.parse_args()
     evidence = Path(args.evidence)
     evidence.mkdir(parents=True, exist_ok=True)
@@ -1110,6 +1327,8 @@ def main():
             voice(run, browser, args.base_url)
         if args.suite in ("all", "sprint4"):
             sprint4(run, browser, args.base_url)
+        if args.suite in ("all", "symptomai"):
+            symptomai(run, browser, args.base_url)
         browser.close()
     for r in run.results:
         print(f"{r['status']}  [{r['suite']}] {r['check']}" + (f"\n      {r['error']}" if r.get("error") else ""))
