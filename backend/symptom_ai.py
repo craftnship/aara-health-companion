@@ -132,6 +132,9 @@ class SymptomUnderstanding:
     language: str
     provider: str
     escalation_flags: list[str] = field(default_factory=list)   # local warning signs found in reported spans
+    fallback_reason: Optional[str] = None     # why this came from local rules / local fallback (fixed codes, never text)
+    notes: list[str] = field(default_factory=list)  # fixed codes from the semantic safeguards, e.g. "medication_mentioned"
+    time_combined: bool = False               # one span stated both when it started and how long (shown once)
 
     @property
     def supporting_input_spans(self) -> list[dict]:
@@ -153,7 +156,8 @@ class SymptomUnderstanding:
                 "duration": self.reported_duration, "severity": self.reported_severity, "triggers": self.reported_triggers,
                 "negated": self.explicitly_negated_symptoms, "missing": self.missing_documentation_fields,
                 "clarificationPromptId": self.clarification_prompt_id, "language": self.language,
-                "supportingSpans": self.supporting_input_spans}
+                "supportingSpans": self.supporting_input_spans, "fallbackReason": self.fallback_reason, "notes": self.notes,
+                "timeCombined": self.time_combined}
 
 
 class SymptomProviderError(Exception):
@@ -303,8 +307,75 @@ def validate(data, message: str, provider: str) -> SymptomUnderstanding:
         if severity and _severity_conflict(severity["span"], severity["level"]):
             raise InvalidUnderstanding("semantic:severity_conflict")
 
-    return SymptomUnderstanding(reported, onset, duration, severity, triggers, negated, list(missing), prompt,
-                                data["language"], provider, escalation)
+    result = SymptomUnderstanding(reported, onset, duration, severity, triggers, negated, list(missing), prompt,
+                                  data["language"], provider, escalation)
+    return apply_safeguards(result, message)
+
+
+# --------------------------------------------------------------------------
+# Semantic safeguards (Phase 2). They only REMOVE or MERGE extracted words; they never add or infer anything.
+# --------------------------------------------------------------------------
+
+# A medicine mentioned next to a symptom is a timing statement by the patient, never evidence of a cause.
+MEDICATION_WORDS = re.compile(
+    r"\b(?:tablets?|pills?|medicines?|medications?|meds|drugs?|doses?|capsules?|injections?|insulin|syrup|"
+    r"dawa|dawai|davai|dawaai|goli|goliyan|maathirai|mathirai|marundhu|marunthu|oosi)\b|"
+    r"மாத்திரை|மருந்து|ஊசி|दवा|दवाई|दवाइ|गोली|टैबलेट|इंजेक्शन|कैप्सूल")
+_CLAUSE = re.compile(r"[,;.!?।]|\s(?:but|lekin|लेकिन|ஆனா|ஆனால்|aana)\s")    # NOT "and": "headache and nausea are bad"
+
+
+def _clause_ids(folded: str, span: str) -> set:
+    """Indices of the clauses (split at punctuation and at "but") that the first occurrence of span touches."""
+    f = _fold(span)
+    at = folded.find(f)
+    if not f or at < 0:
+        return set()
+    cuts = [0] + [m.end() for m in _CLAUSE.finditer(folded)]
+    return {i for i, c in enumerate(cuts) if c < at + len(f) and (i + 1 == len(cuts) or cuts[i + 1] > at)}
+
+
+def _attribute_severity(severity: dict, reported: list, folded: str) -> Optional[str]:
+    """The ONE symptom a severity phrase describes, or None when that is not clear (then severity is "not stated").
+    1. The severity words overlap the words of exactly one reported symptom ("I feel a bit nauseous" -> nausea, never
+       the headache in the same sentence). Overlapping two symptoms is ambiguous.
+    2. Otherwise the severity words must share a clause with exactly one reported symptom, or the message reports only
+       one symptom. "Both my headache and nausea are severe" -> None."""
+    categories = {r["category"] for r in reported}
+    overlap = {r["category"] for r in reported if _overlaps(r["span"], severity["span"])}
+    if overlap:
+        return overlap.pop() if len(overlap) == 1 else None
+    clauses = _clause_ids(folded, severity["span"])
+    near = {r["category"] for r in reported if _clause_ids(folded, r["span"]) & clauses}
+    if len(near) == 1:
+        return near.pop()
+    return categories.pop() if not near and len(categories) == 1 else None
+
+
+def apply_safeguards(u: SymptomUnderstanding, message: str) -> SymptomUnderstanding:
+    folded = _fold(message)
+    # 1. Medication words never populate the "when it happens or changes" field (no causal link is recorded).
+    kept = [t for t in u.reported_triggers if not MEDICATION_WORDS.search(_fold(t))]
+    if len(kept) != len(u.reported_triggers) or MEDICATION_WORDS.search(folded):
+        u.notes.append("medication_mentioned")
+    u.reported_triggers = kept
+    # 2. Severity belongs to one clearly identified symptom, or it is recorded as not stated.
+    if u.reported_severity:
+        category = _attribute_severity(u.reported_severity, u.reported_symptoms, folded)
+        if category:
+            u.reported_severity = {**u.reported_severity, "category": category}
+        else:
+            u.reported_severity = None
+            u.notes.append("severity_unattributed")
+    # 3. The same words given as both onset and duration are shown once, in the patient's own wording.
+    if u.reported_onset and u.reported_duration and _overlaps(u.reported_onset, u.reported_duration):
+        u.reported_onset = max(u.reported_onset, u.reported_duration, key=len)
+        u.reported_duration, u.time_combined = None, True
+    stated = {"onset": bool(u.reported_onset or u.time_combined), "duration": bool(u.reported_duration or u.time_combined),
+              "severity": bool(u.reported_severity), "triggers": bool(u.reported_triggers)}
+    u.missing_documentation_fields = [f for f in DOC_FIELDS if not stated[f]]
+    if u.clarification_prompt_id and PROMPT_FIELD[u.clarification_prompt_id] not in u.missing_documentation_fields:
+        u.clarification_prompt_id = next((p for p, f in PROMPT_FIELD.items() if f in u.missing_documentation_fields), None)
+    return u
 
 
 # --------------------------------------------------------------------------
@@ -457,6 +528,23 @@ def is_synthetic_fixture(message: str) -> bool:
     return _fold(message) in _FIXTURE_TEXTS
 
 
+SUPPORTED_JOURNEY = ("dizziness", "headache")
+
+
+def demo_scenarios() -> list[dict]:
+    """Bundled synthetic scenarios that can run the whole symptom-check journey (dizziness or headache), plus the
+    urgent ones that show the local bypass. Exact fixture text only; the caller must check settings().enabled."""
+    out = []
+    for set_name, path in (("fixtures", FIXTURES_PATH), ("holdout", HOLDOUT_PATH)):
+        for f in load_fixtures(path):
+            expect = f.get("expect") or {}
+            urgent = bool(expect.get("local_urgent"))
+            if urgent or set(expect.get("symptoms") or []) & set(SUPPORTED_JOURNEY):
+                out.append({"id": f["id"], "language": f["language"], "set": set_name, "text": f["text"],
+                            "kind": "urgent" if urgent else "symptom"})
+    return out
+
+
 class RateLimiter:
     def __init__(self, per_minute: int = RATE_PER_MINUTE, per_day: int = RATE_PER_DAY, clock=time.monotonic):
         self.per_minute, self.per_day, self.clock = per_minute, per_day, clock
@@ -512,15 +600,23 @@ def understand(message: str, language: str, *, provider: Optional[OpenAISymptomP
                limiter: Optional[RateLimiter] = None) -> SymptomUnderstanding:
     """Documentation fields for ONE patient message. Called at most once per turn, and only after the local
     warning-sign check found nothing. Falls back to the local extractor for every failure or gate."""
+    def local(reason):
+        result = local_understanding(message)
+        result.fallback_reason = reason
+        return result
+
     if conv.find_warning_signs(message)[0]:
         # Defence in depth: urgent messages are never sent anywhere.
-        return local_understanding(message)
-    if (provider is None or len(message) > MAX_INPUT_CHARS or not is_synthetic_fixture(message)
-            or not (limiter or _LIMITER).allow()):
-        return local_understanding(message)
+        return local("urgent_local")
+    if provider is None:
+        return local("disabled")
+    if len(message) > MAX_INPUT_CHARS or not is_synthetic_fixture(message):
+        return local("not_bundled_scenario")     # anything a person types or says is processed locally only
+    if not (limiter or _LIMITER).allow():
+        return local("local_rate_limit")
     try:
         return provider.understand(message, language)
-    except SymptomProviderError:
-        fallback = local_understanding(message)
+    except SymptomProviderError as exc:
+        fallback = local(exc.kind)                # timeout, unavailable, rate_limited, invalid_response, ...
         fallback.provider = "local_fallback"
         return fallback

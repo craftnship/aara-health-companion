@@ -66,7 +66,9 @@ def record_from_conversation(conn, patient_id, summary: dict, now: datetime) -> 
         return
     onset = summary.get("onsetReported")
     doc = summary.get("documentation") or {}
-    level = (doc.get("severity") or {}).get("level")
+    severity = doc.get("severity") or {}
+    # Only a severity the patient clearly gave for THIS symptom is recorded; nausea's "mild" is never the headache's.
+    level = severity.get("level") if severity.get("category") == summary.get("symptom") else None
     entry = SymptomEntry(symptom=summary.get("symptomLabel") or summary["symptom"], onsetText=onset if onset else None,
                          duration=(doc.get("duration") or "")[:60] or None,
                          severity=level if level in ("mild", "moderate", "severe") else "not_stated",

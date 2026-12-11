@@ -130,6 +130,9 @@ class ChatResponse(BaseModel):
     provider_used: Literal["local", "gemini"] = "local"
     fallback_used: bool = False
     symptom: Optional[dict[str, Any]] = None   # existing symptom-conversation fields, for the current UI
+    # Experimental symptom extraction provenance: the path that actually ran ("openai" | "local" | "local_fallback")
+    # and a fixed reason code. None when the experiment is off.
+    extraction: Optional[dict[str, Optional[str]]] = None
 
     @model_validator(mode="after")
     def _consistent(self):
@@ -432,7 +435,8 @@ class Orchestrator:
         if payload.get("safety") == "urgent" or legacy_intent == "urgent":
             intent, safety = Intent.URGENT_CONCERN, "urgent"
         out = {"intent": intent, "answer": payload["reply"], "speech": payload.get("speech") or payload["reply"],
-               "safety_level": safety, "response_type": "answer", "records": [], "actions": []}
+               "safety_level": safety, "response_type": "answer", "records": [], "actions": [],
+               "extraction": payload.get("extraction")}
         if payload.get("conversationId"):
             status = payload.get("conversationStatus")
             state["symptomConversationId"] = payload["conversationId"] if status == "active" else None
@@ -922,7 +926,8 @@ class Orchestrator:
             speech=(out.get("speech") or answer).strip(), response_type=out.get("response_type", "answer"),
             referenced_records=records[:20], suggested_actions=(out.get("actions") or [])[:6],
             requires_confirmation=bool(out.get("requires_confirmation")), safety_level=out.get("safety_level", "normal"),
-            provider_used=out.get("provider", "local"), fallback_used=bool(out.get("fallback")), symptom=out.get("symptom"))
+            provider_used=out.get("provider", "local"), fallback_used=bool(out.get("fallback")), symptom=out.get("symptom"),
+            extraction=out.get("extraction"))
 
 
 def _dedupe(records: list[ReferencedRecord]) -> list[ReferencedRecord]:

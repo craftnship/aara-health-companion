@@ -199,7 +199,7 @@ def test_tamil_hindi_and_code_mixed_fields():
     assert ta.reported_duration == "அரை மணி நேரமா" and ta.reported_triggers == ["எழுந்திருக்கும்போது அதிகமா இருக்கு"]
     assert ta.missing_documentation_fields == ["onset", "severity"]
     hi, _, _ = run("hi-headache-no-vomit", language="hi-IN")
-    assert hi.reported_severity == {"span": "हल्का", "level": "mild"} and hi.explicitly_negated_symptoms[0]["span"] == "उल्टी"
+    assert hi.reported_severity == {"span": "हल्का", "level": "mild", "category": "headache"} and hi.explicitly_negated_symptoms[0]["span"] == "उल्टी"
     mixed, _, _ = run("mixed-tanglish", language="ta-IN")
     assert mixed.language == "mixed" and mixed.categories() == ["dizziness", "fatigue"]
 
@@ -400,7 +400,7 @@ def test_without_credentials_the_app_behaves_exactly_as_before(client):
 
 def test_hosted_demo_never_calls_the_provider(client, enabled, monkeypatch):
     monkeypatch.setattr(main.hosting, "is_hosted_demo", lambda: True)
-    assert main._symptom_assist(FIX["en-dizzy-morning"]["text"], "en-IN") is None
+    assert main._symptom_assist(FIX["en-dizzy-morning"]["text"], "en-IN") == (None, None)
     assert enabled.calls == []
 
 
@@ -423,7 +423,7 @@ def test_hindi_documentation_reaches_summary_and_journal(client, enabled):
     assert second["questionType"] == "save_summary"
     saved = ask(client, "हाँ", "hi-IN", cid)
     text = saved["summary"]["text"]
-    assert "प्रायोगिक सहायता; निदान नहीं" in text and '"हल्का"' in text and '"उल्टी"' in text and "दो दिन से" in text
+    assert "प्रायोगिक; निदान नहीं" in text and '"हल्का"' in text and '"उल्टी"' in text and "दो दिन से" in text
     assert saved["summary"]["documentation"]["missing"] == ["triggers"]
     entry = client.get("/api/symptoms").json()
     entries = entry["entries"] if isinstance(entry, dict) else entry

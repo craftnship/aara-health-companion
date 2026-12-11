@@ -637,7 +637,10 @@ def _bump(state, key) -> int:
 def _record_assist(state, assist) -> list[str]:
     """Store validated documentation from the experimental understanding layer; return supported symptoms it found.
     `assist` is symptom_ai.SymptomUnderstanding (spans copied from the patient's words, already validated)."""
-    state.setdefault("documentation", []).append(assist.as_record())
+    record = assist.as_record()
+    turns = [t for t in state["turns"] if t["role"] == "patient"]
+    record["text"] = turns[-1]["text"] if turns else None    # the patient's own words, kept for review
+    state.setdefault("documentation", []).append(record)
     return [c for c in assist.categories() if c in SYMPTOM_PATTERNS]
 
 
@@ -655,7 +658,9 @@ def start(patient: dict, language: str, now: datetime, text: Optional[str] = Non
         if assist is not None:
             if assist.escalation_flags:          # the local rules re-checked the extracted words: escalate, never ignore
                 return state, _escalate(state, assist.escalation_flags, lang, patient, now)
+            local_found = list(found)
             found += [c for c in _record_assist(state, assist) if c not in found]
+            state["assistSymptoms"] = [c for c in found if c not in local_found]
         symptom = symptom or (found[0] if found else None)
         state["additionalSymptoms"] = [s for s in found if s != symptom]
     if symptom:
@@ -663,7 +668,7 @@ def start(patient: dict, language: str, now: datetime, text: Optional[str] = Non
         onset = assist and (assist.reported_onset or assist.reported_duration)
         if onset:
             # Onset already stated in the patient's own words: go straight to the warning-sign question (always asked).
-            state["answers"].update(onset=onset, stillPresent=parse_onset(onset)[1])
+            state["answers"].update(onset=onset, stillPresent=parse_onset(onset)[1], onsetSource="assist")
             state["stage"] = "ask_red_flags"
     question = current_question(state, lang, patient)
     prefix = msg("no_cause", lang, patient) + " " if text and is_med_change_or_cause_question(text) else ""
@@ -719,6 +724,7 @@ def step(state: dict, text: str, language: str, patient: dict, now: datetime,
 
     if stage == "ask_symptom":
         found = detect_symptoms(text)
+        state["assistSymptoms"] = [c for c in assisted if c not in found]
         found += [c for c in assisted if c not in found]
         if found:
             state["symptom"], state["additionalSymptoms"], state["stage"] = found[0], found[1:], "ask_onset"
@@ -754,7 +760,7 @@ def step(state: dict, text: str, language: str, patient: dict, now: datetime,
         if result == "none":
             state["answers"]["redFlagsResult"] = "none_reported"
             state["stage"] = "offer_summary"
-            text_out = msg(f"guidance_{symptom}", lang, patient) + " " + msg("offer_summary", lang, patient)
+            text_out = msg(f"guidance_{symptom}", lang, patient) + " " + _review_prefix(state, lang) + msg("offer_summary", lang, patient)
             return _ask(state, text_out, lang, now, safety="follow_up")
         reply = _maybe_medication(state, text, lang, patient, now, medication_reply) if result == "ambiguous" else None
         if reply:
@@ -764,7 +770,8 @@ def step(state: dict, text: str, language: str, patient: dict, now: datetime,
             state["answers"]["redFlagsResult"] = "unclear"
             state["safetyLevel"] = "seek_care"
             state["stage"] = "offer_summary"
-            return _ask(state, msg("red_flags_unclear_final", lang, patient) + " " + msg("offer_summary", lang, patient), lang, now)
+            return _ask(state, msg("red_flags_unclear_final", lang, patient) + " " + _review_prefix(state, lang)
+                        + msg("offer_summary", lang, patient), lang, now)
         if result == "partial":
             denied = _flag_list(flags, lang)
             return _ask(state, msg("red_flags_partial", lang, patient, denied=denied) + " " + current_question(state, lang, patient),
@@ -774,6 +781,8 @@ def step(state: dict, text: str, language: str, patient: dict, now: datetime,
     if stage == "offer_summary":
         choice = parse_save_answer(text)
         if choice == "yes":
+            # The extracted details were read back and shown for review before this question: "yes" confirms them.
+            state["documentationReviewed"] = bool(state.get("documentation"))
             state["summarySaved"] = True
             reply = _finish(state, msg("summary_saved", lang, patient), now, "completed", "summary_saved")
             reply.extra["saveSummary"] = True
@@ -829,7 +838,13 @@ def cancel(state: dict, language: str, patient: dict, now: datetime) -> Reply:
 def build_summary(state: dict, patient: dict, language: str, now: datetime) -> dict:
     lang = _lang(language)
     symptom = state["symptom"]
-    a = state["answers"]
+    a = dict(state["answers"])
+    reviewed, excluded = bool(state.get("documentationReviewed")), set(state.get("documentationExcluded") or [])
+    keep_assist = lambda item_id: reviewed and item_id not in excluded      # unreviewed model output is never saved
+    if a.get("onsetSource") == "assist" and not keep_assist("onset"):
+        a["onset"], a["stillPresent"] = None, None
+    additional = [s for s in state["additionalSymptoms"]
+                  if s not in (state.get("assistSymptoms") or []) or keep_assist(f"reported:{s}")]
     not_stated = {"ta": "சொல்லப்படவில்லை", "hi": "नहीं बताया गया", "en": "not stated"}[lang]
     still = {True: {"ta": "ஆம்", "hi": "हाँ", "en": "yes"}, False: {"ta": "இல்லை", "hi": "नहीं", "en": "no"},
              None: {"ta": "சொல்லப்படவில்லை", "hi": "नहीं बताया गया", "en": "not stated"}}
@@ -852,7 +867,7 @@ def build_summary(state: dict, patient: dict, language: str, now: datetime) -> d
     fields = {
         "conversationId": state["id"], "patientId": state["patientId"], "patientName": patient["name"],
         "symptom": symptom, "symptomLabel": symptom_label,
-        "additionalSymptoms": [SYMPTOM_LABELS[s][lang] for s in state["additionalSymptoms"]],
+        "additionalSymptoms": [SYMPTOM_LABELS[s][lang] for s in additional],
         "onsetReported": a["onset"] or not_stated, "stillPresent": still[a["stillPresent"]][lang],
         "warningSignsAnswer": a["redFlags"] or not_stated, "warningSignsResult": red[a["redFlagsResult"]][lang],
         "safetyFlags": flags, "safetyLevel": state["safetyLevel"], "outcome": outcome,
@@ -887,58 +902,152 @@ def build_summary(state: dict, patient: dict, language: str, now: datetime) -> d
         if flags:
             lines.append("Warning signs reported: " + ", ".join(flags))
         lines += [f"Outcome: {outcome}", DISCLAIMER_EN]
-    doc = merge_documentation(state.get("documentation"))
+    records = state.get("documentation")
+    doc = merge_documentation(records, excluded) if records and reviewed else None
     if doc and a["onset"]:
-        doc["missing"] = [m for m in doc["missing"] if m != "onset"]     # answered to the onset question
+        doc["missing"] = [m for m in doc["missing"] if m not in ("onset", "duration" if doc["timeCombined"] else "")]
     if doc:
         fields["documentation"] = doc
         lines[-1:-1] = _documentation_lines(doc, lang)      # before the disclaimer
+    elif records:
+        lines[-1:-1] = [DOC_TEXT[lang]["unreviewed"]]
     fields["text"] = "\n".join(lines)
     return fields
 
 
-DOC_HEADINGS = {
-    "en": ("Documented from the patient's own words (experimental assist; not a diagnosis)", "Duration", "Severity (patient's words)",
-           "Triggers (patient's words)", "Explicitly denied", "Not yet stated"),
-    "hi": ("मरीज़ के अपने शब्दों से दर्ज (प्रायोगिक सहायता; निदान नहीं)", "कितने समय से", "तीव्रता (मरीज़ के शब्द)", "किससे बढ़ता है (मरीज़ के शब्द)",
-           "साफ़ तौर पर मना किया", "अभी नहीं बताया"),
-    "ta": ("நோயாளியின் சொந்த வார்த்தைகளிலிருந்து பதிவு (சோதனை உதவி; நோய் கண்டறிதல் அல்ல)", "எவ்வளவு நாளாக", "தீவிரம் (நோயாளியின் வார்த்தைகள்)",
-           "எதனால் அதிகமாகிறது (நோயாளியின் வார்த்தைகள்)", "இல்லை என்று தெளிவாகச் சொன்னது", "இன்னும் சொல்லப்படவில்லை"),
+# Neutral, non-causal labels (Phase 2). Severity is the patient's own description, never a clinical rating.
+DOC_TEXT = {
+    "en": {"title": "Documented from the patient's own words (experimental extraction; not a diagnosis)",
+           "reported": "Reported symptoms", "onset": "When it started", "duration": "How long it has been happening",
+           "time": "When it started / how long it has been happening",
+           "severity": "How the patient described it (their words, not a clinical rating)", "about": "about",
+           "triggers": "When it happens or changes", "negated": "Said they do not have", "missing": "Not yet stated",
+           "words": "Patient's own words",
+           "medication": "A medicine was mentioned. Aara does not decide whether a medicine caused a symptom; please ask your doctor.",
+           "unreviewed": "Extracted details were not reviewed by the patient, so they were not saved.",
+           "review": "From your own words I noted: {items}. Untick anything that is wrong before saving."},
+    "hi": {"title": "मरीज़ के अपने शब्दों से दर्ज (प्रायोगिक; निदान नहीं)",
+           "reported": "बताए गए लक्षण", "onset": "कब शुरू हुआ", "duration": "कितने समय से हो रहा है",
+           "time": "कब शुरू हुआ / कितने समय से हो रहा है",
+           "severity": "मरीज़ ने कैसा बताया (उनके शब्द, चिकित्सकीय आकलन नहीं)", "about": "इसके बारे में",
+           "triggers": "कब होता है या बदलता है", "negated": "बताया कि यह नहीं है", "missing": "अभी नहीं बताया",
+           "words": "मरीज़ के अपने शब्द",
+           "medication": "एक दवा का ज़िक्र हुआ। आरा यह तय नहीं करती कि किसी दवा से कोई लक्षण हुआ; कृपया अपने डॉक्टर से पूछें।",
+           "unreviewed": "निकाली गई जानकारी मरीज़ ने जाँची नहीं थी, इसलिए सेव नहीं की गई।",
+           "review": "आपके अपने शब्दों से मैंने यह लिखा: {items}। सेव करने से पहले जो ग़लत हो, उसका निशान हटा दीजिए।"},
+    "ta": {"title": "நோயாளியின் சொந்த வார்த்தைகளிலிருந்து பதிவு (சோதனை; நோய் கண்டறிதல் அல்ல)",
+           "reported": "சொன்ன அறிகுறிகள்", "onset": "எப்போது தொடங்கியது", "duration": "எவ்வளவு நாளாக இருக்கிறது",
+           "time": "எப்போது தொடங்கியது / எவ்வளவு நாளாக இருக்கிறது",
+           "severity": "நோயாளி எப்படி விவரித்தார் (அவர்களின் வார்த்தைகள், மருத்துவ மதிப்பீடு அல்ல)", "about": "இதைப் பற்றி",
+           "triggers": "எப்போது வருகிறது அல்லது மாறுகிறது", "negated": "இல்லை என்று சொன்னது", "missing": "இன்னும் சொல்லப்படவில்லை",
+           "words": "நோயாளியின் சொந்த வார்த்தைகள்",
+           "medication": "ஒரு மருந்து குறிப்பிடப்பட்டது. ஒரு மருந்தால் அறிகுறி வந்ததா என்று ஆரா முடிவு செய்வதில்லை; உங்கள் மருத்துவரிடம் கேளுங்கள்.",
+           "unreviewed": "பிரித்தெடுத்த விவரங்களை நோயாளி சரிபார்க்கவில்லை, அதனால் அவை சேமிக்கப்படவில்லை.",
+           "review": "உங்கள் சொந்த வார்த்தைகளிலிருந்து நான் குறித்தது: {items}. சேமிப்பதற்கு முன் தவறானதை நீக்குங்கள்."},
 }
-DOC_FIELD_LABELS = {"onset": {"en": "onset", "hi": "शुरुआत", "ta": "தொடக்கம்"}, "duration": {"en": "duration", "hi": "अवधि", "ta": "கால அளவு"},
-                    "severity": {"en": "severity", "hi": "तीव्रता", "ta": "தீவிரம்"}, "triggers": {"en": "triggers", "hi": "कारण-स्थितियाँ", "ta": "தூண்டுதல்கள்"}}
+DOC_FIELD_LABELS = {"onset": {"en": "when it started", "hi": "कब शुरू हुआ", "ta": "எப்போது தொடங்கியது"},
+                    "duration": {"en": "how long", "hi": "कितने समय से", "ta": "எவ்வளவு நாளாக"},
+                    "severity": {"en": "how it feels", "hi": "कैसा महसूस होता है", "ta": "எப்படி இருக்கிறது"},
+                    "triggers": {"en": "when it happens or changes", "hi": "कब होता है या बदलता है", "ta": "எப்போது வருகிறது அல்லது மாறுகிறது"}}
 
 
-def merge_documentation(records) -> Optional[dict]:
-    """Combine validated per-turn documentation. Earlier statements are kept; nothing is inferred; gaps stay gaps."""
+def merge_documentation(records, excluded=()) -> Optional[dict]:
+    """Combine validated per-turn documentation. Earlier statements are kept; nothing is inferred; gaps stay gaps.
+    Items the patient removed during review (ids from documentation_items) are left out."""
     if not records:
         return None
-    out = {"duration": None, "severity": None, "triggers": [], "negated": [], "missing": [], "providers": []}
-    stated = set()
+    excluded = set(excluded)
+    out = {"reported": [], "onset": None, "duration": None, "timeCombined": False, "severity": None, "triggers": [],
+           "negated": [], "negatedItems": [], "words": [], "notes": [], "missing": [], "providers": []}
     for r in records:
+        for item in r.get("reportedSymptoms") or []:
+            if item["category"] not in {x["category"] for x in out["reported"]}:
+                out["reported"].append(item)
+        if not out["onset"] and r.get("onset"):
+            out["onset"], out["timeCombined"] = r["onset"], bool(r.get("timeCombined"))
         out["duration"] = out["duration"] or r.get("duration")
         out["severity"] = out["severity"] or r.get("severity")
         out["triggers"] += [t for t in r.get("triggers") or [] if t not in out["triggers"]]
-        out["negated"] += [n["span"] for n in r.get("negated") or [] if n["span"] not in out["negated"]]
-        stated |= {f for f, v in (("onset", r.get("onset")), ("duration", r.get("duration")), ("severity", r.get("severity")),
-                                  ("triggers", r.get("triggers"))) if v}
+        for n in r.get("negated") or []:
+            if n["category"] not in {x["category"] for x in out["negatedItems"]}:
+                out["negatedItems"].append(n)
+        out["notes"] += [n for n in r.get("notes") or [] if n not in out["notes"]]
+        if r.get("text") and r["text"] not in out["words"]:
+            out["words"].append(r["text"])
         if r.get("provider") not in out["providers"]:
             out["providers"].append(r.get("provider"))
-    out["missing"] = [f for f in ("onset", "duration", "severity", "triggers") if f not in stated]
+    out["reported"] = [x for x in out["reported"] if f"reported:{x['category']}" not in excluded]
+    out["negatedItems"] = [x for x in out["negatedItems"] if f"negated:{x['category']}" not in excluded]
+    out["triggers"] = [t for i, t in enumerate(out["triggers"]) if f"trigger:{i}" not in excluded]
+    for key in ("onset", "duration", "severity"):
+        if key in excluded:
+            out[key] = None
+    if out["onset"] is None:
+        out["timeCombined"] = False
+    out["negated"] = [x["span"] for x in out["negatedItems"]]
+    stated = {"onset": bool(out["onset"]), "duration": bool(out["duration"] or out["timeCombined"]),
+              "severity": bool(out["severity"]), "triggers": bool(out["triggers"])}
+    out["missing"] = [f for f in ("onset", "duration", "severity", "triggers") if not stated[f]]
     return out
 
 
-def _documentation_lines(doc: dict, lang: str) -> list[str]:
-    h = DOC_HEADINGS[lang]
-    lines = [h[0] + ":"]
+def _severity_about(doc: dict) -> Optional[str]:
+    category = (doc.get("severity") or {}).get("category")
+    return next((r["span"] for r in doc["reported"] if r["category"] == category), None)
+
+
+def documentation_items(state: dict, lang: str) -> list[dict]:
+    """What the patient reviews before saving: each documented field in their own words, with a stable id.
+    The symptom the check is about cannot be removed here (declining to save removes everything)."""
+    doc = merge_documentation(state.get("documentation"))
+    if not doc:
+        return []
+    h, items = DOC_TEXT[lang], []
+    for r in doc["reported"]:
+        items.append({"id": f"reported:{r['category']}", "label": h["reported"], "text": r["span"],
+                      "removable": r["category"] != state.get("symptom")})
+    if doc["onset"]:
+        items.append({"id": "onset", "label": h["time" if doc["timeCombined"] else "onset"], "text": doc["onset"], "removable": True})
     if doc["duration"]:
-        lines.append(f"  {h[1]}: \"{doc['duration']}\"")
+        items.append({"id": "duration", "label": h["duration"], "text": doc["duration"], "removable": True})
     if doc["severity"]:
-        lines.append(f"  {h[2]}: \"{doc['severity']['span']}\"")
+        about = _severity_about(doc)
+        items.append({"id": "severity", "label": h["severity"],
+                      "text": doc["severity"]["span"] + (f" ({h['about']}: \"{about}\")" if about else ""), "removable": True})
+    for i, t in enumerate(doc["triggers"]):
+        items.append({"id": f"trigger:{i}", "label": h["triggers"], "text": t, "removable": True})
+    for n in doc["negatedItems"]:
+        items.append({"id": f"negated:{n['category']}", "label": h["negated"], "text": n["span"], "removable": True})
+    return items
+
+
+def _review_prefix(state: dict, lang: str) -> str:
+    items = documentation_items(state, lang)
+    if not items:
+        return ""
+    return DOC_TEXT[lang]["review"].format(items="; ".join(f"{i['label']}: \"{i['text']}\"" for i in items)) + " "
+
+
+def _documentation_lines(doc: dict, lang: str) -> list[str]:
+    h = DOC_TEXT[lang]
+    lines = [h["title"] + ":"]
+    if doc["reported"]:
+        lines.append(f"  {h['reported']}: " + "; ".join(f'"{r["span"]}"' for r in doc["reported"]))
+    if doc["onset"]:
+        lines.append(f"  {h['time' if doc['timeCombined'] else 'onset']}: \"{doc['onset']}\"")
+    if doc["duration"]:
+        lines.append(f"  {h['duration']}: \"{doc['duration']}\"")
+    if doc["severity"]:
+        about = _severity_about(doc)
+        lines.append(f"  {h['severity']}: \"{doc['severity']['span']}\"" + (f" ({h['about']}: \"{about}\")" if about else ""))
     if doc["triggers"]:
-        lines.append(f"  {h[3]}: " + "; ".join(f'"{t}"' for t in doc["triggers"]))
+        lines.append(f"  {h['triggers']}: " + "; ".join(f'"{t}"' for t in doc["triggers"]))
     if doc["negated"]:
-        lines.append(f"  {h[4]}: " + "; ".join(f'"{n}"' for n in doc["negated"]))
+        lines.append(f"  {h['negated']}: " + "; ".join(f'"{n}"' for n in doc["negated"]))
     if doc["missing"]:
-        lines.append(f"  {h[5]}: " + ", ".join(DOC_FIELD_LABELS[m][lang] for m in doc["missing"]))
+        lines.append(f"  {h['missing']}: " + ", ".join(DOC_FIELD_LABELS[m][lang] for m in doc["missing"]))
+    if doc["words"]:
+        lines.append(f"  {h['words']}: " + " / ".join(f'"{w}"' for w in doc["words"]))
+    if "medication_mentioned" in doc["notes"]:
+        lines.append(f"  {h['medication']}")
     return lines

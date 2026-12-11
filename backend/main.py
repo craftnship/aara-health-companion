@@ -314,7 +314,9 @@ def features():
     status = aip.AIProviderFactory.settings(hosted=hosting.is_hosted_demo())
     return {"apiKeyRequired": False, "features": config.feature_status(status), "deployment": hosting.deployment_info(),
             "assistant": {"provider": status.active, "externalAllowedTasks": list(aip.ALLOWED_TASKS) if status.active != "local" else [],
-                          "medicalQuestions": "local"}}
+                          "medicalQuestions": "local"},
+            # Experimental symptom extraction: only whether it is on in THIS (local) process. Never a key or a model secret.
+            "symptomAi": {"enabled": symptom_ai.settings(hosted=hosting.is_hosted_demo()).enabled}}
 
 def _confirmed_today(conn, now):
     rows = conn.execute("SELECT medicine_id, confirmed_at FROM confirmations WHERE local_date=?", (now.date().isoformat(),)).fetchall()
@@ -1092,12 +1094,18 @@ def _medication_reply(text, language, confirmed=None, profile=None, meds=None, d
 
 
 def _conversation_view(state):
-    return {k: state[k] for k in ("id", "patientId", "symptom", "additionalSymptoms", "stage", "status", "safetyFlags",
+    view = {k: state[k] for k in ("id", "patientId", "symptom", "additionalSymptoms", "stage", "status", "safetyFlags",
                                   "safetyLevel", "answers", "turns", "summarySaved", "createdAt", "updatedAt")}
+    if state.get("documentation"):
+        # Experimental extraction: what the patient reviews (their own words) before anything is saved.
+        view["documentationReview"] = conv.documentation_items(state, conv._lang(state["language"]))
+        view["documentationExcluded"] = list(state.get("documentationExcluded") or [])
+        view["documentationReviewed"] = bool(state.get("documentationReviewed"))
+    return view
 
 
-def _conversation_payload(state, reply, language, transcript=None, summary=None):
-    return {"transcript": transcript, "language": language, "source": CONVERSATION_SOURCE, "mode": "no-key-demo",
+def _conversation_payload(state, reply, language, transcript=None, summary=None, extraction=None):
+    return {"extraction": extraction, "transcript": transcript, "language": language, "source": CONVERSATION_SOURCE, "mode": "no-key-demo",
             "intent": "urgent" if reply.safety_level == "urgent" else reply.intent, "event": reply.event,
             "conversationId": state["id"], "conversationStatus": state["status"], "reply": reply.reply, "speech": reply.speech,
             "questionType": reply.question_type, "safetyLevel": reply.safety_level, "requiresUserResponse": reply.requires_user_response,
@@ -1135,23 +1143,37 @@ def _active_or_error(conn, conversation_id):
 
 
 def _symptom_assist(text, language):
-    """EXPERIMENTAL (off by default): validated documentation fields for one message, or None when the feature is off.
-    Local warning-sign rules have already run; the provider gate (synthetic fixtures only, never hosted) is in symptom_ai."""
+    """EXPERIMENTAL (off by default): (validated documentation for one message or None, provenance or None).
+    Local warning-sign rules have already run; the provider gate (synthetic fixtures only, never hosted) is in symptom_ai.
+    Provenance reports the path that ACTUALLY ran: "openai", "local" (rules; not sent) or "local_fallback" (+ reason)."""
     provider = symptom_ai.create_provider(hosted=hosting.is_hosted_demo())
-    if provider is None or conv.find_warning_signs(text)[0]:
-        return None
-    return symptom_ai.understand(text, language, provider=provider)
+    if provider is None:
+        return None, None
+    if conv.find_warning_signs(text)[0]:
+        return None, dict(_URGENT_LOCAL)
+    assist = symptom_ai.understand(text, language, provider=provider)
+    return assist, {"provider": assist.provider, "reason": assist.fallback_reason}
+
+
+_URGENT_LOCAL = {"provider": "local", "reason": "urgent_local"}
+
+
+def _urgent_provenance():
+    """For an urgent reply while the experiment is on: say plainly that local safety rules handled it (nothing sent)."""
+    return dict(_URGENT_LOCAL) if symptom_ai.settings(hosted=hosting.is_hosted_demo()).enabled else None
 
 
 def _continue(conn, state, text, language, now):
     confirmed, (profile, _) = _confirmed_today(conn, now), _load_profile(conn)
     meds, stopped = _active_meds(conn), schedule.medicines(conn, PATIENT["id"], status="discontinued")
-    assist = _symptom_assist(text, language) if state["stage"] in ("ask_symptom", "ask_onset") else None
+    assist, extraction = _symptom_assist(text, language) if state["stage"] in ("ask_symptom", "ask_onset") else (None, None)
     reply = conv.step(state, text, language, PATIENT, now,
                       medication_reply=lambda t, l: _medication_reply(t, l, confirmed, profile, meds, stopped), assist=assist)
     summary = _save_summary(conn, state, language, now) if reply.extra.get("saveSummary") else None
     _save_conversation(conn, state)
-    return _conversation_payload(state, reply, language, transcript=text, summary=summary)
+    if reply.safety_level == "urgent":
+        extraction = _urgent_provenance()
+    return _conversation_payload(state, reply, language, transcript=text, summary=summary, extraction=extraction)
 
 
 def _ask_core(conn, text, language, conversation_id, now, style="friendly"):
@@ -1168,13 +1190,17 @@ def _ask_core(conn, text, language, conversation_id, now, style="friendly"):
         recent = _recent_active_conversation(conn, now)
         if recent:
             return _continue(conn, recent, text, language, now)
-    assist = _symptom_assist(text, language) if response["intent"] in ("symptom", "unknown") else None
+    assist, extraction = _symptom_assist(text, language) if response["intent"] in ("symptom", "unknown") else (None, None)
     if response["intent"] == "symptom" or (assist and any(c in conv.SYMPTOM_PATTERNS for c in assist.categories())):
         # The experimental assist can only START a symptom conversation (whose warning-sign question is always asked).
         state, reply = _start_conversation(conn, language, now, text=text, assist=assist)
-        return _conversation_payload(state, reply, language, transcript=text)
+        if reply.safety_level == "urgent":
+            extraction = _urgent_provenance()
+        return _conversation_payload(state, reply, language, transcript=text, extraction=extraction)
     safety_level = {"urgent": "urgent", "follow_up": "follow_up"}.get(response["safety"], "normal")
-    return {"transcript": text, "language": language, "source": SOURCE, "mode": "no-key-demo", **response,
+    if safety_level == "urgent":
+        extraction = _urgent_provenance()
+    return {"transcript": text, "language": language, "source": SOURCE, "mode": "no-key-demo", "extraction": extraction, **response,
             "conversationId": None, "conversationStatus": None, "questionType": None, "safetyLevel": safety_level,
             "requiresUserResponse": False}
 
@@ -1277,6 +1303,40 @@ def cancel_conversation(conversation_id: str, payload: ConversationControl):
 @app.post("/api/conversations/{conversation_id}/summary")
 def save_summary(conversation_id: str, payload: ConversationControl):
     return _control_endpoint("summary", conversation_id, payload.language)
+
+
+class DocumentationReview(BaseModel):
+    exclude: list[str] = Field(default_factory=list, max_length=20)
+
+
+@app.post("/api/conversations/{conversation_id}/documentation-review")
+def review_documentation(conversation_id: str, payload: DocumentationReview):
+    """The patient unticks extracted details they say are wrong. Nothing is saved here: saving still needs the patient's
+    explicit "yes" to the save question, and unticked items are then left out of the summary and Health Memory."""
+    now = datetime.now(TZ)
+    with db() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        state = _active_or_error(conn, conversation_id)
+        items = {i["id"]: i for i in conv.documentation_items(state, conv._lang(state["language"]))}
+        if not items:
+            raise HTTPException(409, "Nothing to review in this conversation")
+        unknown = [x for x in payload.exclude if x not in items or not items[x]["removable"]]
+        if unknown:
+            raise HTTPException(400, "Unknown or non-removable item")
+        state["documentationExcluded"] = sorted(set(payload.exclude))
+        state["updatedAt"] = now.isoformat()
+        _save_conversation(conn, state)
+        conn.commit()
+    return {"conversation": _conversation_view(state)}
+
+
+@app.get("/api/experimental/symptom-scenarios")
+def symptom_scenarios():
+    """Bundled SYNTHETIC scenarios for the local experimental demo. Not available unless the experimental provider is
+    enabled, and never on the hosted demo (same gate as the provider itself)."""
+    if not symptom_ai.settings(hosted=hosting.is_hosted_demo()).enabled:
+        raise HTTPException(404, "Not available")
+    return {"synthetic": True, "scenarios": symptom_ai.demo_scenarios()}
 
 
 # --------------------------------------------------------------------------
