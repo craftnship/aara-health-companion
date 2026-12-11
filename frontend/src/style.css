@@ -1085,3 +1085,27 @@ main button.danger:hover:not(:disabled){background:var(--danger-bg)}
   .voiceDock.hold .voiceStatus .voiceDetail,
   .voiceDock.urgentHold .voiceStatus>strong{position:absolute!important;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
 }
+
+/* EXPERIMENTAL symptom extraction (Cognitive Layer Phase 2): provenance badges, review card, synthetic scenario picker.
+   Rendered only when the local backend reports the experiment as enabled. */
+.provBadge{display:inline-block;margin:2px 0 4px 6px;padding:2px 9px;border:1px solid var(--line);border-radius:999px;
+  font-size:var(--fs-sm);font-weight:650;line-height:1.4;vertical-align:middle;max-width:100%;overflow-wrap:anywhere}
+.provBadge.ai{background:var(--info-bg);color:var(--info-ink);border-color:#b9cdf5}
+.provBadge.local{background:var(--teal-50);color:var(--ink);border-color:var(--line)}
+.provBadge.fallback{background:var(--warn-bg);color:var(--warn-ink);border-color:#f0d9a6}
+.provBadge.synthetic{background:#f6eefa;color:#5b2370;border-color:#e2cdea;margin-left:0}
+.bubble.patient .provBadge.synthetic{display:inline-block;margin:0 0 4px}
+.reviewCard{margin-top:12px;border:1px solid #b9cdf5;border-radius:var(--radius-md);padding:12px 14px;background:#f7f9ff}
+.reviewCard ul{list-style:none;margin:8px 0;padding:0;display:grid;gap:6px}
+.reviewCard li label{display:flex;gap:10px;align-items:flex-start;min-height:var(--touch);padding:6px 0;cursor:pointer;overflow-wrap:anywhere}
+.reviewCard li label.fixed{cursor:default}
+.reviewCard input[type=checkbox]{width:22px;height:22px;flex:0 0 auto;margin-top:2px;accent-color:var(--teal-700)}
+.reviewCard input[type=checkbox]:focus-visible{outline:3px solid var(--focus);outline-offset:2px}
+.reviewLabel{font-weight:650}
+.reviewCard q{quotes:"“" "”"}
+.reviewCard .confirmRow{margin-top:8px}
+.reviewCard .confirmRow button,.reviewCard > button{min-height:var(--touch)}
+.scenarioPicker{margin:10px 0;border:1px dashed #e2cdea;border-radius:var(--radius-md);padding:8px 12px;background:#fcf8fd}
+.scenarioPicker summary{cursor:pointer;font-weight:650;min-height:var(--touch);display:flex;align-items:center}
+.scenarioPicker ul{list-style:none;margin:6px 0 0;padding:0;display:grid;gap:6px}
+.scenarioPicker .chipButton{text-align:left;min-height:var(--touch);width:100%;border-radius:var(--radius-sm)}

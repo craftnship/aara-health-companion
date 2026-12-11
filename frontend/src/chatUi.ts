@@ -1,22 +1,26 @@
 // Ask Aara chat state and labels (pure; unit tested with `node --test`).
 import type { Lang } from './i18n.ts';
+import type { Extraction, ReviewItem } from './symptomAiUi.ts';
 
 export type ActionType = 'ask' | 'navigate' | 'start_symptom_check' | 'record_concern' | 'open_dose_confirmation' | 'reset_conversation';
 export type ChatAction = { id: string; type: ActionType; label: string; payload: Record<string, string> };
 export type ChatRecord = { type: string; id: string; label: string; details: Record<string, string | null> };
 export type SymptomInfo = { conversationId: string; status: string; questionType: string | null; summary?: { text: string } | null;
-  conversation?: { summarySaved?: boolean; symptom?: string | null; safetyFlags?: string[] } | null };
+  conversation?: { summarySaved?: boolean; symptom?: string | null; safetyFlags?: string[]; stage?: string; status?: string;
+    documentationReview?: ReviewItem[]; documentationExcluded?: string[]; documentationReviewed?: boolean } | null };
 export type ChatResponse = {
   conversation_id: string; message_id: string; intent: string; language: string; answer: string; speech: string;
   response_type: 'answer' | 'clarification' | 'confirmation' | 'refusal' | 'urgent' | 'question' | 'error';
   referenced_records: ChatRecord[]; suggested_actions: ChatAction[]; requires_confirmation: boolean;
   safety_level: string; provider_used: string; fallback_used: boolean; symptom: SymptomInfo | null;
+  extraction?: Extraction | null;   // experimental: the extraction path that actually ran (null when the experiment is off)
 };
 export type ChatBody = { message?: string; language: string; conversation_id: string | null; action?: string; action_id?: string };
 export type ChatMessage = {
   id: string; role: 'user' | 'aara' | 'thinking' | 'error'; text: string; language: string; speech?: string;
   responseType?: ChatResponse['response_type']; safetyLevel?: string; records?: ChatRecord[]; actions?: ChatAction[];
   summaryText?: string; retry?: ChatBody; resolved?: boolean;
+  extraction?: Extraction | null; synthetic?: boolean;
 };
 export type ChatState = { conversationId: string | null; messages: ChatMessage[]; symptom: SymptomInfo | null };
 
@@ -47,9 +51,9 @@ export function chatBody(conversationId: string | null, language: string, messag
 }
 
 /** Show the patient's words immediately, plus a "thinking" placeholder for Aara's reply. */
-export function startRequest(state: ChatState, body: ChatBody): ChatState {
+export function startRequest(state: ChatState, body: ChatBody, synthetic = false): ChatState {
   const messages = state.messages.filter(m => m.role !== 'thinking');
-  if (body.message) messages.push({ id: localId('u'), role: 'user', text: body.message, language: body.language });
+  if (body.message) messages.push({ id: localId('u'), role: 'user', text: body.message, language: body.language, ...(synthetic ? { synthetic } : {}) });
   messages.push({ id: localId('t'), role: 'thinking', text: '', language: body.language });
   return { ...state, messages: messages.slice(-MAX_MESSAGES) };
 }
@@ -61,7 +65,7 @@ export function applyResponse(state: ChatState, r: ChatResponse, sentAction?: st
   messages.push({
     id: r.message_id, role: 'aara', text: r.answer, speech: r.speech, language: r.language, responseType: r.response_type,
     safetyLevel: r.safety_level, records: r.referenced_records, actions: safeActions(r.suggested_actions),
-    summaryText: r.symptom?.summary?.text,
+    summaryText: r.symptom?.summary?.text, extraction: r.extraction ?? null,
   });
   const symptom = r.symptom ? r.symptom : state.symptom && state.symptom.status === 'active' && r.response_type !== 'error' ? state.symptom : null;
   return { conversationId: r.conversation_id, messages: messages.slice(-MAX_MESSAGES), symptom };

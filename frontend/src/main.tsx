@@ -20,6 +20,7 @@ import { medSourceLabel, rxStrings } from './rxUi';
 import { formatIsoDate, localized, profileStrings, type Item, type ProfileResponse } from './profileUi';
 import { LANGUAGES, instructionFor, patientName, readStoredLanguage, resolveLanguage, storeLanguage, strings, type Lang } from './i18n';
 import { ChatPanel, revealLatestSafety } from './ChatPanel';
+import { excludeAll, safeScenarios, symptomAiStrings, toggleExcluded, type Scenario } from './symptomAiUi';
 import { applyResponse, chatBody, chatStrings, emptyChat, failRequest, readChatId, restoreChat, retryRequest, startRequest, storeChatId, symptomActive, type ChatBody, type ChatResponse, type ChatState } from './chatUi';
 
 type Medicine = { id:string; name:string; strength:string; time:string; instruction:string; instruction_ta?:string; instruction_hi?:string; verified:boolean; verification?:string; confirmed_at:string|null };
@@ -65,6 +66,9 @@ function App(){
  const [optionalNotes,setOptionalNotes]=useState<string[]>([]);
  // Hosted public demo (e.g. Vercel): per-visitor temporary data and no uploads; reported by the server.
  const [deployment,setDeployment]=useState({hostedDemo:false,uploadsEnabled:true});
+ // EXPERIMENTAL symptom extraction: only when the LOCAL backend reports it enabled (never on the hosted demo).
+ const [symptomAi,setSymptomAi]=useState(false);
+ const [scenarios,setScenarios]=useState<Scenario[]>([]);
  // Voice Mode (Sprint 3): an explicit, half-duplex voice session. The text chat stays available at all times.
  const [voiceOpen,setVoiceOpen]=useState(false);
  const [voiceSnap,setVoiceSnap]=useState<VoiceSnapshot|null>(null);
@@ -82,7 +86,9 @@ function App(){
  useEffect(()=>{
   refresh().catch(e=>setError(String(e)));
   fetch('/api/profile').then(r=>r.ok?r.json():null).then((d:ProfileResponse|null)=>{if(d)setNextAppointment(d.nextAppointment);}).catch(()=>{});
-  fetch('/api/features').then(r=>r.ok?r.json():null).then(d=>{setOptionalNotes(optionalFeatureNotes(d));setDeployment(deploymentInfo(d));}).catch(()=>{});
+  fetch('/api/features').then(r=>r.ok?r.json():null).then(d=>{setOptionalNotes(optionalFeatureNotes(d));setDeployment(deploymentInfo(d));
+   const on=d?.symptomAi?.enabled===true&&!deploymentInfo(d).hostedDemo;setSymptomAi(on);
+   if(on)fetch('/api/experimental/symptom-scenarios').then(r=>r.ok?r.json():null).then(x=>setScenarios(safeScenarios(x))).catch(()=>{});}).catch(()=>{});
   // Restore this tab's Ask Aara conversation (and any symptom check in it) after a page reload.
   const saved=readChatId();
   if(saved)fetch(`/api/chat/${saved}`).then(r=>r.ok?r.json():null).then(d=>{if(d){const restored=restoreChat(d);chatRef.current=restored;setChat(restored);}else storeChatId(null);}).catch(()=>{});
@@ -134,9 +140,9 @@ function App(){
   });
  };
  // Send one Ask Aara turn (a message or an allowlisted action). Typing always works, even if voice fails.
- const send=async(body:ChatBody,started=false,speakReply=true):Promise<ChatResponse|null>=>{
+ const send=async(body:ChatBody,started=false,speakReply=true,synthetic=false):Promise<ChatResponse|null>=>{
   setError('');setBusy(true);
-  if(!started)setChat(c=>{const next=startRequest(c,body);chatRef.current=next;return next;});
+  if(!started)setChat(c=>{const next=startRequest(c,body,synthetic);chatRef.current=next;return next;});
   try{
    const r=await fetch('/api/chat',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
    if(!r.ok)throw Error(String(r.status));
@@ -193,6 +199,22 @@ function App(){
   await send(chatBody(chatRef.current.conversationId,language,value.trim()));
  };
  const chatAction=(action:string,actionId?:string)=>void send(chatBody(chatRef.current.conversationId,language,undefined,action,actionId));
+ // EXPERIMENTAL: a bundled synthetic scenario goes through the normal pipeline as typed text, tagged as synthetic.
+ const askScenario=(text:string)=>void send(chatBody(chatRef.current.conversationId,language,text),false,true,true);
+ // EXPERIMENTAL review: the details the patient can untick before answering the save question.
+ const reviewConv=chat.symptom?.status==='active'&&chat.symptom.conversation?.stage==='offer_summary'?chat.symptom.conversation:null;
+ const lastAara=[...chat.messages].reverse().find(m=>m.role==='aara');
+ const review=symptomAi&&reviewConv?.documentationReview?.length&&lastAara?{messageId:lastAara.id,items:reviewConv.documentationReview,excluded:reviewConv.documentationExcluded??[]}:null;
+ const setExcluded=async(exclude:string[])=>{
+  const cid=chat.symptom?.conversationId;if(!cid)return;
+  setBusy(true);
+  try{
+   const r=await fetch(`/api/conversations/${cid}/documentation-review`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({exclude})});
+   if(!r.ok)throw Error(String(r.status));
+   const data=await r.json();
+   setChat(c=>{const next=c.symptom?{...c,symptom:{...c.symptom,conversation:{...c.symptom.conversation,...data.conversation}}}:c;chatRef.current=next;return next;});
+  }catch{setError(cs.failed);}finally{setBusy(false);}
+ };
  const retry=(id:string)=>{const {state,body}=retryRequest(chatRef.current,id);if(!body)return;chatRef.current=state;setChat(state);void send({...body,conversation_id:chatRef.current.conversationId},true);};
  // New conversation: end any symptom check in progress, then forget this session's memory. Patient records are unchanged.
  const newConversation=async()=>{
@@ -279,7 +301,18 @@ function App(){
      {chat.messages.length>0&&<button className="ghost" onClick={()=>void newConversation()} disabled={busy}>{cs.newConversation}</button>}
      {speaking&&!voiceOpen&&<button className="ghost" onClick={stopSpeaking}>{t.stopSpeaking}</button>}
     </div>
+    {symptomAi&&scenarios.length>0&&<details className="scenarioPicker" data-testid="scenario-picker">
+     <summary>{symptomAiStrings(language).scenariosTitle}</summary>
+     <p className="muted">{symptomAiStrings(language).scenariosNote}</p>
+     <ul>{scenarios.map(sc=><li key={sc.id}><button className="chipButton" disabled={busy} data-scenario={sc.id}
+      onClick={()=>askScenario(sc.text)}><span lang={sc.language==='mixed'?undefined:sc.language}>{sc.text}</span>
+      {sc.kind==='urgent'&&<small className="muted"> · {symptomAiStrings(language).urgentTag}</small>}</button></li>)}</ul>
+    </details>}
     <ChatPanel language={language} messages={chat.messages} busy={busy} youLabel={t.you} formatTime={formatTime}
+     experimental={symptomAi} review={review||null}
+     onToggleReview={id=>{if(review)void setExcluded(toggleExcluded(review.excluded,review.items,id));}}
+     onExcludeAll={()=>{if(review)void setExcluded(excludeAll(review.items));}}
+     onSaveAnswer={save=>void ask(save?symptomAiStrings(language).yes:symptomAiStrings(language).no)}
      onAsk={text=>void ask(text)} onAction={(a,id)=>chatAction(a,id)}
      onNavigate={target=>{const next=screenForTarget(target);if(next)goTo(next);}}
      onConfirmDose={id=>{if(record?.medications.some(m=>m.id===id&&!m.confirmed_at))setConfirmation(id);}}

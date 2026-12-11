@@ -1,12 +1,39 @@
 import React, { useEffect, useRef } from 'react';
 import { chatStrings, safeActions, type ChatAction, type ChatMessage, type ChatRecord } from './chatUi';
+import { extractionBadge, symptomAiStrings, type ReviewItem } from './symptomAiUi';
+
+/** EXPERIMENTAL: the extracted details the patient reviews before the save question is answered. */
+export type ReviewProps = { messageId: string; items: ReviewItem[]; excluded: string[] };
 
 type Props = {
   language: string; messages: ChatMessage[]; busy: boolean; youLabel: string; formatTime: (clock: string) => string;
   onAsk: (text: string) => void; onAction: (action: 'start_symptom_check' | 'confirm' | 'dismiss', actionId?: string) => void;
   onNavigate: (target: 'today' | 'prescriptions' | 'profile') => void; onConfirmDose: (medicineId: string) => void;
   onRetry: (messageId: string) => void; onReplay: (text: string, lang: string) => void;
+  experimental?: boolean; review?: ReviewProps | null;
+  onToggleReview?: (id: string) => void; onExcludeAll?: () => void; onSaveAnswer?: (save: boolean) => void;
 };
+
+function ReviewCard({ r, p }: { r: ReviewProps; p: Props }) {
+  const x = symptomAiStrings(p.language);
+  return <div className="reviewCard" role="group" aria-labelledby="review-title" data-testid="review-card">
+    <div className="label" id="review-title">{x.reviewTitle}</div>
+    <p className="muted">{x.reviewHelp}</p>
+    <ul>{r.items.map(i => <li key={i.id}>
+      <label className={i.removable ? '' : 'fixed'}>
+        <input type="checkbox" checked={!r.excluded.includes(i.id)} disabled={!i.removable || p.busy}
+          onChange={() => p.onToggleReview?.(i.id)} aria-describedby={i.removable ? undefined : `fixed-${i.id}`} />
+        <span className="reviewLabel">{i.label}:</span> <q lang={p.language}>{i.text}</q>
+      </label>
+      {!i.removable && <small className="muted" id={`fixed-${i.id}`}> ({x.fixed})</small>}
+    </li>)}</ul>
+    {r.items.some(i => i.removable) && <button className="ghost small" disabled={p.busy} onClick={() => p.onExcludeAll?.()}>{x.removeAll}</button>}
+    <span className="confirmRow" role="group" aria-label={x.reviewTitle}>
+      <button className="primary small" disabled={p.busy} onClick={() => p.onSaveAnswer?.(true)}>{x.save}</button>
+      <button className="ghost small" disabled={p.busy} onClick={() => p.onSaveAnswer?.(false)}>{x.dontSave}</button>
+    </span>
+  </div>;
+}
 
 function RecordCard({ r, s, formatTime, language }: { r: ChatRecord; s: ReturnType<typeof chatStrings>; formatTime: (c: string) => string; language: string }) {
   if (r.type === 'medication') {
@@ -69,7 +96,8 @@ export function ChatPanel(p: Props) {
     if (!box) return;
     const reduce = typeof matchMedia === 'function' && (matchMedia('(prefers-reduced-motion: reduce)').matches
       || document.documentElement.classList.contains('reduce-motion'));
-    const safety = Boolean(last && last.role === 'aara' && (last.responseType === 'confirmation' || last.responseType === 'urgent'));
+    const safety = Boolean(last && last.role === 'aara' && (last.responseType === 'confirmation' || last.responseType === 'urgent'
+      || p.review?.messageId === last.id));
     if (typeof box.scrollTo === 'function') box.scrollTo({ top: box.scrollHeight, behavior: reduce || safety ? 'auto' : 'smooth' });
     else box.scrollTop = box.scrollHeight;
     // A confirmation request or urgent safety advice must never sit out of sight: bring its buttons (or, for urgent advice,
@@ -94,16 +122,22 @@ export function ChatPanel(p: Props) {
   return <div className="chat askChat" aria-live="polite" aria-busy={p.busy} ref={boxRef}>
     {p.messages.length === 0 && <p className="chatEmpty">{s.empty}</p>}
     {p.messages.map(m => {
-      if (m.role === 'user') return <div key={m.id} className="bubble patient"><span className="who">{p.youLabel}</span><p lang={m.language}>{m.text}</p></div>;
+      if (m.role === 'user') return <div key={m.id} className="bubble patient"><span className="who">{p.youLabel}</span>
+        {m.synthetic && <span className="provBadge synthetic" data-testid="synthetic-tag">{symptomAiStrings(p.language).syntheticTag}</span>}
+        <p lang={m.language}>{m.text}</p></div>;
       if (m.role === 'thinking') return <div key={m.id} className="bubble aara thinking" role="status">
-        <span className="dots" aria-hidden="true"><i /><i /><i /></span><span>{s.thinking}</span></div>;
+        <span className="dots" aria-hidden="true"><i /><i /><i /></span>
+        <span>{p.experimental ? symptomAiStrings(p.language).thinking : s.thinking}</span></div>;
       if (m.role === 'error') return <div key={m.id} className="bubble aara errorBubble" role="alert">
         <p>{s.failed}</p><button className="chipButton" onClick={() => p.onRetry(m.id)}>↻ {s.retry}</button></div>;
       const kind = m.responseType === 'urgent' ? 'urgent' : m.responseType === 'refusal' ? 'refusal' : m.responseType === 'clarification' ? 'clarify'
         : m.responseType === 'confirmation' ? 'confirm' : '';
       const actions = safeActions(m.actions);
-      return <div key={m.id} className={'bubble aara ' + kind}>
+      const badge = extractionBadge(m.extraction, p.language);
+      const review = p.review && p.review.messageId === m.id ? p.review : null;
+      return <div key={m.id} className={'bubble aara ' + kind + (review && !kind ? ' confirm' : '')}>
         <span className="who">Aara{m.responseType === 'urgent' ? ` · ${s.urgent}` : m.responseType === 'refusal' ? ` · ${s.refusal}` : ''}</span>
+        {badge && <span className={'provBadge ' + badge.tone} data-testid="extraction-badge" data-provider={m.extraction?.provider}>{badge.label}</span>}
         <p lang={m.language}>{m.text}</p>
         <button className="replayTurn" onClick={() => p.onReplay(m.speech || m.text, m.language)} aria-label={s.replay}>▶</button>
         {(m.records ?? []).some(r => ['medication', 'appointment', 'concern', 'prescription', 'medicine_reference'].includes(r.type)) &&
@@ -111,6 +145,7 @@ export function ChatPanel(p: Props) {
         {m.summaryText && <div className="summaryCard"><div className="label">{s.summaryTitle}</div><pre>{m.summaryText}</pre></div>}
         {actions.length > 0 && <div className="followUps">{m.responseType === 'clarification' && <span className="muted">{s.chooseOne}</span>}
           {actions.map(a => actionButton(a, m))}</div>}
+        {review && <ReviewCard r={review} p={p} />}
         {m.resolved && m.responseType === 'confirmation' && <span className="muted">{s.done}</span>}
       </div>;
     })}
