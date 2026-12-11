@@ -592,46 +592,210 @@ def voice(run: Run, browser, base: str):
             c3.close()
     run.check(suite, "13 pinned controls: manual scroll, pause, refused restart, confirmation and urgent pauses keep Continue one tap away", pinned_controls)
 
-    # The pinned dock must never cover the confirmation buttons or urgent guidance (narrow screens included).
-    UNCOVERED = """(sel) => { const els = [...document.querySelectorAll(sel)]; const e = els[els.length - 1]; if (!e) return false;
-        const r = e.getBoundingClientRect(); const x = r.left + r.width / 2, y = r.top + Math.min(r.height / 2, 20);
-        if (y < 0 || y > innerHeight) return false; const hit = document.elementFromPoint(x, y); return hit === e || e.contains(hit); }"""
+    # AARA-UAT-002/003: the pinned dock must never cover the confirmation buttons or urgent guidance, on any screen size,
+    # text size or language. FULLY_VISIBLE passes only when the WHOLE element is inside the visible area (above a fixed
+    # bottom bar), not clipped by a scrolling ancestor, not covered at any of nine sample points, and (for controls) its
+    # label is complete, untruncated and readable. A sliver of a button does not pass.
+    FULLY_VISIBLE = """(sel, text = false) => {
+  const els = [...document.querySelectorAll(sel)]; const el = els[els.length - 1];
+  if (!el) return 'missing';
+  const cs = getComputedStyle(el);
+  if (cs.visibility !== 'visible' || cs.display === 'none' || Number(cs.opacity) < (text ? 0.75 : 0.95)) return 'not displayed';
+  const r = el.getBoundingClientRect();
+  if (!text && (r.width < 24 || r.height < 24)) return `too small ${Math.round(r.width)}x${Math.round(r.height)}`;
+  const nav = document.querySelector('.appNav'); const fixedNav = nav && getComputedStyle(nav).position === 'fixed';
+  const bottom = fixedNav ? nav.getBoundingClientRect().top : innerHeight;
+  if (r.top < -0.5 || r.left < -0.5 || r.bottom > bottom + 0.5 || r.right > innerWidth + 0.5)
+    return `outside visible area top=${Math.round(r.top)} bottom=${Math.round(r.bottom)} limit=${Math.round(bottom)}`;
+  for (let a = el.parentElement; a && a !== document.documentElement; a = a.parentElement) {
+    const s = getComputedStyle(a);
+    if (/(auto|scroll|hidden|clip)/.test(s.overflowX + s.overflowY)) {
+      const ar = a.getBoundingClientRect();
+      if (r.top < ar.top - 0.5 || r.bottom > ar.bottom + 0.5 || r.left < ar.left - 0.5 || r.right > ar.right + 0.5)
+        return `clipped by ${a.className || a.tagName}`;
+    }
+  }
+  for (const fx of (text ? [0.25, 0.5, 0.75] : [0.06, 0.5, 0.94])) for (const fy of (text ? [0.3, 0.5, 0.7] : [0.08, 0.5, 0.92])) {
+    const hit = document.elementFromPoint(r.left + r.width * fx, r.top + r.height * fy);
+    if (!(hit === el || el.contains(hit))) return `covered at ${fx},${fy} by ${hit && (hit.className || hit.tagName)}`;
+  }
+  const range = document.createRange(); range.selectNodeContents(el); const t = range.getBoundingClientRect();
+  if (!el.textContent.trim() || t.width < 1) return 'no readable label';
+  if (t.top < r.top - 1 || t.bottom > r.bottom + 1 || t.left < r.left - 1 || t.right > r.right + 1) return 'label spills outside';
+  if (el.scrollWidth > el.clientWidth + 1 || el.scrollHeight > el.clientHeight + 1) return 'label truncated';
+  if (parseFloat(cs.fontSize) < 12) return 'label too small';
+  return 'ok';
+}"""
+    # Urgent guidance: the whole box is visible and uncovered, at least three lines tall, "108" is readable without
+    # scrolling, and if the full text is longer than the screen it scrolls inside the box and is keyboard reachable.
+    URGENT_READABLE = """(sel) => {
+  const el = document.querySelector(sel); if (!el) return 'missing';
+  const cs = getComputedStyle(el);
+  if (cs.visibility !== 'visible' || cs.display === 'none') return 'not displayed';
+  const r = el.getBoundingClientRect();
+  const nav = document.querySelector('.appNav'); const fixedNav = nav && getComputedStyle(nav).position === 'fixed';
+  const bottom = fixedNav ? nav.getBoundingClientRect().top : innerHeight;
+  if (r.top < -0.5 || r.bottom > bottom + 0.5 || r.left < -0.5 || r.right > innerWidth + 0.5)
+    return `box outside visible area top=${Math.round(r.top)} bottom=${Math.round(r.bottom)} limit=${Math.round(bottom)}`;
+  for (let a = el.parentElement; a && a !== document.documentElement; a = a.parentElement) {
+    const s = getComputedStyle(a);
+    if (/(auto|scroll|hidden|clip)/.test(s.overflowX + s.overflowY)) {
+      const ar = a.getBoundingClientRect();
+      if (r.top < ar.top - 0.5 || r.bottom > ar.bottom + 0.5) return `box clipped by ${a.className || a.tagName}`;
+    }
+  }
+  for (const fx of [0.06, 0.5, 0.94]) for (const fy of [0.05, 0.5, 0.95]) {
+    const hit = document.elementFromPoint(r.left + r.width * fx, r.top + r.height * fy);
+    if (!(hit === el || el.contains(hit))) return `covered at ${fx},${fy} by ${hit && (hit.className || hit.tagName)}`;
+  }
+  const lh = parseFloat(cs.lineHeight) || parseFloat(cs.fontSize) * 1.4;
+  if (el.clientHeight < lh * 3) return `too short to read (${Math.round(el.clientHeight)}px)`;
+  const overflow = el.scrollHeight > el.clientHeight + 1;
+  if (overflow && !/(auto|scroll)/.test(cs.overflowY)) return 'text cut off and not scrollable';
+  if (overflow && el.tabIndex < 0) return 'scrollable but not keyboard reachable';
+  const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT); let node, found = null;
+  while ((node = walker.nextNode())) { const i = node.data.indexOf('108'); if (i >= 0) { found = [node, i]; break; } }
+  if (!found) return 'no 108 in text';
+  const range = document.createRange(); range.setStart(found[0], found[1]); range.setEnd(found[0], found[1] + 3);
+  const t = range.getBoundingClientRect();
+  if (t.top < r.top - 0.5 || t.bottom > r.bottom + 0.5) return `108 not visible without scrolling (line at ${Math.round(t.top - r.top)}px, box ${Math.round(r.height)}px)`;
+  return overflow ? 'ok (scrolls)' : 'ok';
+}"""
+    SAFETY_SIZES = ((320, 640), (320, 568), (375, 667), (390, 844), (1280, 900))
+    SAFETY_Q = {"en": ("Prepare a summary for my doctor", "What are the side effects of Metformin?", "I have chest pain"),
+                "hi": ("Prepare a summary for my doctor", "Metformin के साइड इफेक्ट क्या हैं?", "मेरे सीने में दर्द है"),
+                "ta": ("Prepare a summary for my doctor", "Metformin பக்க விளைவுகள் என்ன?", "நெஞ்சு வலிக்குது")}
+    LANG_RADIO = {"en": "English", "hi": "हिन्दी", "ta": "தமிழ்"}
 
-    def safety_in_view():
-        for vw, vh, large in ((320, 640, False), (390, 844, False), (390, 844, True), (1280, 900, False)):
-            tag = f"{vw}px{' large' if large else ''}"
-            c4 = browser.new_context(locale="en-IN", viewport={"width": vw, "height": vh}); c4.set_default_timeout(TIMEOUT)
-            c4.add_init_script(SPEECH_MOCK); pg = c4.new_page()
-            try:
-                pg.request.post(base + "/api/demo/reset-all", data={"confirm": True})
-                pg.goto(base + "/"); english(pg)
-                if large:
-                    pg.evaluate("document.documentElement.classList.add('text-large')")
-                pg.get_by_role("button", name="🎙 Voice mode").click(); pg.get_by_role("button", name="Start talking").click()
-                for q in ("Which medicines am I taking today?", "Prepare a summary for my doctor"):
-                    pg.wait_for_function("() => !!window.__speech.active()"); pg.evaluate(f"window.__speech.say({json.dumps(q)})")
-                pg.wait_for_function("() => !!window.__speech.active()")
-                pg.evaluate("window.__speech.say('What are the side effects of Metformin?')")
-                expect(pg.get_by_test_id("voice-status")).to_contain_text("Your confirmation is needed")
+    def fully(pg, sel, text=False):
+        return pg.evaluate(f"([s, t]) => ({FULLY_VISIBLE})(s, t)", [sel, text])
+
+    def settle(pg, checks, tag, timeout=3000):
+        """Wait until every check reports ok (layout and the reveal settle), then require it to STAY ok for ~0.6 s."""
+        def state():
+            out = {name: (pg.evaluate(f"(s) => ({URGENT_READABLE})(s)", sel) if kind == "urgent" else fully(pg, sel, kind == "text"))
+                   for name, (sel, kind) in checks.items()}
+            return {k: v for k, v in out.items() if not v.startswith("ok")}
+        bad, waited = state(), 0
+        while bad and waited < timeout:
+            pg.wait_for_timeout(100); waited += 100; bad = state()
+        assert not bad, f"{tag}: {bad}"
+        for _ in range(6):
+            pg.wait_for_timeout(100)
+            bad = state()
+            assert not bad, f"{tag} (after settling): {bad}"
+
+    def voice_session(vw, vh, large, lang):
+        c = browser.new_context(locale="en-IN", viewport={"width": vw, "height": vh}); c.set_default_timeout(TIMEOUT)
+        c.add_init_script(SPEECH_MOCK); pg = c.new_page()
+        pg.request.post(base + "/api/demo/reset-all", data={"confirm": True})
+        pg.goto(base + "/"); english(pg)
+        if lang != "en":
+            pg.get_by_role("radio", name=LANG_RADIO[lang]).click()
+        if large:
+            pg.evaluate("document.documentElement.classList.add('text-large')")
+        pg.locator(".voiceOpen").click(); pg.locator(".voicePrimary").click()
+        pg.wait_for_function("() => !!window.__speech.active()")
+        pg.evaluate(f"window.__speech.say({json.dumps(SAFETY_Q[lang][0])})")     # a long answer first, as in the reported failure
+        pg.wait_for_function("() => document.querySelectorAll('.askChat .bubble.aara:not(.thinking)').length >= 1")
+        pg.wait_for_function("() => !!window.__speech.active()")
+        return c, pg
+
+    HOLD_CHECKS = {"Continue": (".voicePrimary", "control"), "End": (".voiceEnd", "control"),
+                   "microphone status": (".voiceDock .micBadge", "text")}
+
+    def confirm_turn(pg, lang, tag, choose):
+        actions = []
+        pg.on("request", lambda r: actions.append(json.loads(r.post_data).get("action")) if r.url.endswith("/api/chat") and r.method == "POST" and r.post_data else None)
+        pg.evaluate(f"window.__speech.say({json.dumps(SAFETY_Q[lang][1])})")
+        pg.wait_for_selector(".askChat .confirmRow button")
+        settle(pg, {"Yes, save it": (".askChat .confirmRow button.primary", "control"),
+                    "Not now": (".askChat .confirmRow button:not(.primary)", "control"),
+                    "status label": ("[data-testid=voice-status] strong", "text"), **HOLD_CHECKS}, f"{tag} confirmation")
+        assert pg.evaluate("!window.__speech.active()"), f"{tag}: microphone must stay off while a confirmation is pending"
+        # Operate the chosen button exactly where it is: a real click at its centre, with no scrolling first.
+        sel = ".askChat .confirmRow button.primary" if choose == "confirm" else ".askChat .confirmRow button:not(.primary)"
+        box = pg.locator(sel).last.bounding_box(); y = pg.evaluate("scrollY"); actions.clear()
+        pg.mouse.click(box["x"] + box["width"] / 2, box["y"] + box["height"] / 2)
+        pg.wait_for_function("() => document.querySelectorAll('.askChat .confirmRow').length === 0")
+        assert actions == [choose], f"{tag}: expected one '{choose}' action, sent {actions}"
+        assert pg.evaluate("scrollY") == y
+        pg.wait_for_timeout(300)
+        assert pg.evaluate("!window.__speech.active()"), f"{tag}: answering a confirmation must not reopen the microphone"
+        pg.locator(".voicePrimary").click(); pg.wait_for_function("() => !!window.__speech.active()")
+
+    def urgent_turn(pg, lang, tag):
+        pg.evaluate(f"window.__speech.say({json.dumps(SAFETY_Q[lang][2])})")
+        expect(pg.get_by_test_id("voice-urgent")).to_contain_text("108")
+        settle(pg, {"urgent guidance": ("[data-testid=voice-urgent]", "urgent"), **HOLD_CHECKS}, f"{tag} urgent")
+        pg.wait_for_timeout(300)
+        assert pg.evaluate("!window.__speech.active()"), f"{tag}: microphone must stay paused after urgent advice"
+        assert pg.evaluate("window.__speech.micOpenWhileSpeaking") is False
+
+    def safety_matrix():
+        failures = []
+        for vw, vh in SAFETY_SIZES:
+            for large in (False, True):
+                for lang in ("en", "hi", "ta"):
+                    tag = f"{vw}x{vh}{' large' if large else ''} {lang}"
+                    c, pg = voice_session(vw, vh, large, lang)
+                    try:
+                        confirm_turn(pg, lang, tag, "confirm")
+                        confirm_turn(pg, lang, tag, "dismiss")
+                        urgent_turn(pg, lang, tag)
+                    except AssertionError as exc:
+                        failures.append(str(exc))
+                    finally:
+                        c.close()
+        assert not failures, f"{len(failures)} of 30 combinations failed: " + " | ".join(failures[:4])
+    run.check(suite, "14 safety holds on every screen: both confirmation buttons fully visible and operable in place, urgent guidance "
+                     "readable, Continue/End/microphone status visible, microphone paused (5 sizes x standard/large text x en/hi/ta)", safety_matrix)
+
+    def safety_repeated():
+        # The reported failure was timing dependent: repeat the narrowest screens and require the result to hold every time.
+        failures = []
+        for run_no in range(6):
+            for vw, vh in ((320, 640), (320, 568)):
+                tag = f"run {run_no + 1} {vw}x{vh}"
+                c, pg = voice_session(vw, vh, run_no % 2 == 1, "en")
                 try:
-                    pg.wait_for_function(UNCOVERED, arg=".askChat .confirmRow button.primary", timeout=3000)
-                except Exception:
-                    raise AssertionError(f"'Yes, save it' hidden or covered by the pinned controls ({tag})")
-                assert pg.evaluate("!window.__speech.active()"), f"microphone off while confirming ({tag})"
-                pg.locator(".voicePrimary").click(); pg.wait_for_function("() => !!window.__speech.active()")
-                pg.evaluate("window.__speech.say('I have chest pain')")
-                expect(pg.get_by_test_id("voice-urgent")).to_contain_text("108")
-                try:
-                    pg.wait_for_function(UNCOVERED, arg="[data-testid=voice-urgent]", timeout=3000)
-                except Exception:
-                    raise AssertionError(f"urgent guidance hidden or covered ({tag})")
-                assert pg.evaluate(UNCOVERED, ".voicePrimary"), f"Continue not reachable after urgent ({tag})"
-                pg.wait_for_timeout(300)
-                assert pg.evaluate("!window.__speech.active()"), f"microphone stays off after urgent ({tag})"
-                assert pg.evaluate("window.__speech.micOpenWhileSpeaking") is False
-            finally:
-                c4.close()
-    run.check(suite, "14 confirmation buttons and urgent guidance are never covered by the pinned controls (320px, phone, large text, desktop)", safety_in_view)
+                    confirm_turn(pg, "en", tag, "confirm" if run_no % 2 == 0 else "dismiss")
+                    urgent_turn(pg, "en", tag)
+                except AssertionError as exc:
+                    failures.append(str(exc))
+                finally:
+                    c.close()
+        assert not failures, f"{len(failures)} of 12 repeated runs failed: " + " | ".join(failures[:4])
+    run.check(suite, "15 narrow-screen safety holds are stable across 12 repeated runs (320x640, 320x568)", safety_repeated)
+
+    def more_options():
+        c, pg = voice_session(320, 568, False, "en")
+        try:
+            pg.evaluate("window.__speech.say('What are the side effects of Metformin?')")
+            pg.wait_for_selector(".askChat .confirmRow button")
+            more = pg.locator(".voiceMore")
+            expect(more).to_have_attribute("aria-expanded", "false")
+            expect(pg.locator("#voice-secondary")).to_be_hidden()
+            assert fully(pg, ".voiceMore") == "ok"
+            more.click()
+            expect(more).to_have_attribute("aria-expanded", "true")
+            for name in ("Replay answer", "Switch to typing", "Conversation history"):
+                expect(pg.locator("#voice-secondary").get_by_role("button", name=re.compile(name))).to_be_visible()
+            more.click()
+            expect(pg.locator("#voice-secondary")).to_be_hidden()
+            pg.locator(".voicePrimary").click(); pg.wait_for_function("() => !!window.__speech.active()")
+            expect(pg.locator(".voiceMore")).to_have_count(0)                                        # hold over: full layout back
+            expect(pg.locator(".voiceControls").get_by_role("button", name=re.compile("Pause listening"))).to_be_visible()
+        finally:
+            c.close()
+        c, pg = voice_session(1280, 900, False, "en")
+        try:
+            pg.evaluate("window.__speech.say('I have chest pain')"); pg.wait_for_selector("[data-testid=voice-urgent]")
+            expect(pg.locator(".voiceMore")).to_be_hidden()                                          # wide screens: nothing folds
+            expect(pg.locator("#voice-secondary").get_by_role("button", name=re.compile("Replay answer"))).to_be_visible()
+        finally:
+            c.close()
+    run.check(suite, "16 compact safety hold: secondary controls fold behind an accessible 'More' toggle on small screens only", more_options)
     run.check(suite, "no browser console errors", lambda: _no_errors(console_errors))
     ctx.close()
 

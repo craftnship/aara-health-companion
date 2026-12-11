@@ -26,6 +26,8 @@ Q = {
 }
 ALL = [(kind, lang) for kind in Q for lang in ("ta-IN", "hi-IN", "en-IN")]
 # The synthetic appointment is seeded one week after the day the profile is created.
+# A test appointment that is always in the future (a fixed date eventually becomes "past" and is no longer "next").
+FUTURE_APPT = (date.today() + __import__("datetime").timedelta(days=30)).isoformat()
 SEED_APPT = hp.seed_today() + __import__("datetime").timedelta(days=hp.SEED_APPOINTMENT_OFFSET_DAYS)
 
 
@@ -81,14 +83,14 @@ def test_update_every_section(client):
     put(client, "treatments", {"items": [{"kind": "hospitalization", "description": "Observation for high blood sugar", "date": "2023-06",
                                           "facility": "Synthetic Demo Hospital"}]})
     put(client, "doctors", {"items": [{"name": "Dr. Test (synthetic)", "specialty": "General physician", "email": "clinic@example.org"}]})
-    put(client, "appointments", {"items": [{"date": "2026-12-10", "time": "10:30", "doctor": "Dr. Test (synthetic)", "purpose": "Review"}]})
+    put(client, "appointments", {"items": [{"date": FUTURE_APPT, "time": "10:30", "doctor": "Dr. Test (synthetic)", "purpose": "Review"}]})
     data = put(client, "notes", {"items": [{"date": "2026-11-28", "text": "Prefers morning appointments."}]})
     p = data["profile"]
     assert p["about"]["dateOfBirth"] == "1959-04-12" and p["about"]["phone"] is None  # blank -> not recorded
     assert p["conditions"][0]["diagnosedYear"] == 2015 and p["conditions"][1]["id"].startswith("cond-")
     assert p["allergies"]["items"][0]["substance"] == "Penicillin" and p["allergies"]["items"][0]["id"]
     assert p["treatments"][0]["kind"] == "hospitalization"
-    assert data["nextAppointment"]["date"] == "2026-12-10"
+    assert data["nextAppointment"]["date"] == FUTURE_APPT
     assert p["notes"][0]["text"] == "Prefers morning appointments."
     assert p["synthetic"] is True
 
@@ -178,7 +180,7 @@ def test_appointment_answers(client):
 
 
 def test_appointment_time_spoken_naturally(client):
-    put(client, "appointments", {"items": [{"date": "2026-12-10", "time": "10:30", "doctor": "Dr. Test", "location": "Clinic"}]})
+    put(client, "appointments", {"items": [{"date": FUTURE_APPT, "time": "10:30", "doctor": "Dr. Test", "location": "Clinic"}]})
     hi = ask(client, Q["appointments"]["hi-IN"], "hi-IN")
     assert "सुबह 10:30 बजे (10:30)" in hi["reply"] and "सुबह साढ़े दस बजे" in hi["speech"]
     ta = ask(client, Q["appointments"]["ta-IN"], "ta-IN")
@@ -233,7 +235,7 @@ def test_doctor_contact_not_invented(client):
 
 
 def test_missing_appointment_fields_named(client):
-    put(client, "appointments", {"items": [{"date": "2026-12-10"}]})
+    put(client, "appointments", {"items": [{"date": FUTURE_APPT}]})
     en = ask(client, Q["appointments"]["en-IN"])["reply"]
     assert "The time, the doctor's name and the place have not been recorded." in en
 

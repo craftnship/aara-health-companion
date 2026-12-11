@@ -95,12 +95,62 @@ GENERAL_UNWELL = [r"உடம்பு\s*சரி\s*இல்ல", r"உடம�
 SYMPTOM_LABELS = {"dizziness": {"ta": "தலைசுற்றல்", "en": "dizziness"}, "headache": {"ta": "தலைவலி", "en": "headache"}}
 
 
+def _symptom_denied(t: str, start: int, end: int) -> bool:
+    """AARA-UAT-004: is this symptom mention explicitly denied? Deliberately narrow, so a real symptom is not dropped:
+    English negation within the three words BEFORE it ("no dizziness", "I don't have a headache"), or Tamil/Hindi/
+    transliterated negation within the three words AFTER it ("தலைவலி இல்லை", "चक्कर नहीं", "thala vali illa"), in the
+    same clause and comma segment, with no affirmative verb in between. Uncertain mentions ("maybe a headache") are
+    never treated as denied. Uses globals at call time, so the Hindi extensions below apply."""
+    bounds = [0] + [x for m in re.finditer(_CLAUSE_SPLIT, t) for x in (m.start(), m.end())] + [len(t)]
+    c0 = max(b for b in bounds[::2] if b <= start)
+    c1 = min(b for b in bounds[1::2] if b >= end)
+    before = re.split(_SEGMENT_SPLIT, t[c0:start])[-1]
+    after = re.split(_SEGMENT_SPLIT, t[end:c1])[0]
+    segment = before + t[start:end] + after
+    if _any(UNCERTAIN, segment):
+        return False
+    tail = " ".join(after.split()[:3])
+    # "not only/just a headache", "தலைவலி மட்டும் இல்ல", "सिर्फ सिरदर्द नहीं": the symptom is present, plus more.
+    if re.search(ONLY_BEFORE, " ".join(before.split()[-4:])) or re.search(ONLY_AFTER, tail):
+        return False
+    if _double_negation(before, tail):
+        return False
+    # A denial carries across an "or" list: "I don't have a headache or dizziness".
+    window = before.split()[-3:]
+    if re.search(r"\b(?:or|nor)\s+(?:any\s+|a\s+|an\s+)?$", before):
+        window = re.split(r"\s(?:and|aur|और)\s", f" {before} ")[-1].split()[-8:]
+    if re.search(EN_NEG, " ".join(window)):
+        return True
+    neg = re.search(TA_NEG, tail)
+    return bool(neg and not re.search(TA_AFFIRM_VERB, tail[:neg.start()]))
+
+
+ONLY_BEFORE = r"\bnot\s+(?:only|just|merely)\b|(?:^|\s)(?:सिर्फ|केवल)(?=\s|$)|\bsirf\b|\bkeval\b"
+ONLY_AFTER = r"மட்டும்|மட்டுமே|\bmattum|\bmatum"
+_LIST_JOIN = r"\s(?:and|or|aur|ya|और|या|மற்றும்)\s"
+
+
+def _double_negation(before: str, tail: str) -> bool:
+    """AARA-UAT-004 follow-up: two separate negations around one mention ("It's not that I don't have a headache",
+    "I never said I had no headache", "ऐसा नहीं है कि सिरदर्द नहीं है", "தலைவலி இல்லாம இல்லை") cancel out, so the
+    mention must not be dropped. A repeated emphatic "no no" / "illa illa" counts once; "neither ... nor" is one
+    negation; list joins ("no headache and no dizziness") separate the negations of different symptoms."""
+    words = re.split(_LIST_JOIN, f" {before} ")[-1].split()
+    flags = [w != "nor" and bool(re.search(EN_NEG, w) or re.search(TA_NEG, w)) for w in words]
+    runs = sum(1 for i, f in enumerate(flags) if f and (i == 0 or not flags[i - 1]))
+    if runs >= 2 or (runs and re.search(TA_NEG, tail)):
+        return True
+    return bool(re.search(r"(?:இல்லாம|illaam|illam)\S*\s+\S*" + TA_NEG, tail))
+
+
 def detect_symptoms(text: str) -> list[str]:
-    """Return recognised symptoms in order of first mention (dizziness and headache are distinct)."""
+    """Return recognised symptoms in order of first mention (dizziness and headache are distinct).
+    Explicitly denied mentions are ignored (AARA-UAT-004): "No dizziness today" does not record dizziness."""
     t = normalize(text)
     found = []
     for name, patterns in SYMPTOM_PATTERNS.items():
-        positions = [m.start() for p in patterns for m in [re.search(p, t)] if m]
+        positions = [m.start() for p in patterns for m in re.finditer(p, t)
+                     if m.group(0).strip() and not _symptom_denied(t, m.start(), m.end())]
         if positions:
             found.append((min(positions), name))
     return [name for _, name in sorted(found)]
@@ -174,9 +224,16 @@ def _strip_presyncope(text: str) -> str:
     return text
 
 
+EN_AFFIRM = r"\b(?:i|i'm|i am|i've|i have|there is|there's|now)\s+(?:have|having|has|feel|feeling|got|get|getting|am|is|also|really)?\b"
+
+
 def _is_negated(clause: str, segment_start: int, segment: str, start: int, end: int) -> bool:
-    # English negation precedes the symptom within the same comma segment ("no chest pain").
-    if re.search(EN_NEG, segment[: start - segment_start]):
+    # English negation precedes the symptom within the same comma segment ("no chest pain"). AARA-UAT-005: its scope
+    # ends at a list join ("No fever and I cannot breathe") and at a later affirmative ("I don't feel well, I have...")
+    # so a negation of something else never suppresses an urgent warning sign.
+    prefix = re.split(r"\s(?:and|plus|also)\s", f" {segment[: start - segment_start]}")[-1]
+    neg = list(re.finditer(EN_NEG, prefix))
+    if neg and not re.search(EN_AFFIRM, prefix[neg[-1].end():]):
         return True
     # Tamil/Tanglish negation follows the symptom ("நெஞ்சுவலி இல்லை"), possibly after a list,
     # unless an affirmative verb intervenes ("மூச்சு வாங்குது, நெஞ்சுவலி இல்லை").

@@ -1053,3 +1053,35 @@ main button.danger:hover:not(:disabled){background:var(--danger-bg)}
 .voiceUrgent{margin:var(--space-2) 0 0;padding:10px 12px;border:2px solid var(--danger-ink);border-radius:var(--radius-md);
   background:var(--danger-bg);color:var(--danger-ink);font-weight:600;line-height:1.45}
 .askChat .confirmRow{scroll-margin-top:var(--dock-space,0px);scroll-margin-bottom:calc(var(--nav-space,0px) + 12px)}
+/* AARA-UAT-003: compact dock during a safety hold (pending confirmation or urgent advice). Status, microphone state,
+   Continue, End and urgent guidance always stay; on narrow or short screens the secondary controls fold behind
+   "More options" and the explanatory sentence is kept for screen readers only, so the dock never covers the
+   confirmation buttons. Urgent guidance gets all remaining dock height and scrolls inside its own box when it is
+   longer than the screen, so it is never covered and Continue/End never move. */
+.voiceDock .voiceHoldRow{display:flex;flex-wrap:wrap;gap:6px;margin:var(--space-2) 0 0}
+.voiceDock .voiceHoldRow .voicePrimary{flex:1 1 100%;margin:0}
+.voiceDock .voiceHoldRow button:not(.voicePrimary){flex:1 1 0;min-height:var(--touch);padding:6px 10px;border-radius:12px;line-height:1.2}
+.voiceDock .voiceMore{display:none}
+.voiceDock.hold{display:flex;flex-direction:column}
+.voiceDock.hold>*{flex:none}
+.voiceDock.hold .voiceUrgent{flex:0 1 auto;min-height:5.5em;overflow-y:auto;overscroll-behavior:contain}
+.voiceDock.hold .voiceUrgent:focus-visible{outline:3px solid #1a3d7c;outline-offset:2px}
+@media (max-width:700px),(max-height:700px){
+  .voiceDock.hold{padding:8px;overflow:hidden}
+  .voiceDock.hold .voiceHead{display:none}
+  .voiceDock.hold .voiceStatus{margin:0;padding:6px 10px;gap:4px 8px;flex-wrap:wrap;font-size:var(--fs-sm,.95rem)}
+  .voiceDock.hold .voiceStatus .voiceIcon{display:none}
+  .voiceDock.hold .voicePrimary{min-height:50px;font-size:1.05rem;padding:6px 10px;line-height:1.2}
+  .voiceDock.hold .voiceHoldRow button:not(.voicePrimary){font-size:.9rem;padding:4px 8px}
+  .voiceDock.hold .voiceHoldRow .voicePrimary{flex:1 1 0;min-width:0}
+  .voiceDock.hold .voiceHoldRow .voiceMore{flex:0 0 auto}
+  .voiceDock.hold .voiceHoldRow .voiceEnd{flex:1 1 100%}
+  .voiceDock.hold .micBadge{font-size:.8rem;padding:1px 8px}
+  .voiceDock.hold .voiceMore{display:block}
+  .voiceDock.hold:not(.moreOpen) .voiceControls{display:none}
+  .voiceDock.hold .voiceUrgent{padding:8px 10px;line-height:1.4}
+}
+@media (max-width:700px) and (max-height:760px),(max-height:700px){
+  .voiceDock.hold .voiceStatus .voiceDetail,
+  .voiceDock.urgentHold .voiceStatus>strong{position:absolute!important;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
+}

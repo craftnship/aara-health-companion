@@ -4,7 +4,7 @@ import type { PauseReason, VoiceError, VoiceNotice, VoiceSnapshot, VoiceState } 
 import type { Destination } from './voiceCommands.ts';
 
 export type VoiceStrings = {
-  open: string; title: string; subtitle: string; privacy: string; start: string; end: string; continue: string; pauseListening: string; stopSpeaking: string;
+  open: string; title: string; subtitle: string; privacy: string; start: string; end: string; continue: string; more: string; fewer: string; pauseListening: string; stopSpeaking: string;
   replay: string; typing: string; history: string; heard: string; answer: string; rate: string; slower: string; faster: string;
   micOn: string; micOff: string; language: string;
   state: Record<VoiceState, string>; pause: Record<Exclude<PauseReason, null>, string>;
@@ -15,7 +15,7 @@ export type VoiceStrings = {
 const en: VoiceStrings = {
   open: '🎙 Voice mode', title: 'Voice mode', subtitle: 'Talk with Aara. She listens, answers aloud, then listens again.',
   privacy: 'The microphone is used only after you press Start, and only while the red “Listening” label is shown. Your browser’s speech service may process the audio. Typing always works.',
-  start: 'Start talking', end: 'End voice session', continue: 'Continue speaking', pauseListening: 'Pause listening', stopSpeaking: 'Stop speaking', replay: 'Replay answer',
+  start: 'Start talking', end: 'End voice session', continue: 'Continue speaking', more: 'More', fewer: 'Less', pauseListening: 'Pause listening', stopSpeaking: 'Stop speaking', replay: 'Replay answer',
   typing: 'Switch to typing', history: 'Conversation history', heard: 'You said', answer: 'Aara', rate: 'Speaking speed',
   slower: 'Slower', faster: 'Faster', micOn: 'Microphone on', micOff: 'Microphone off', language: 'Language',
   state: { idle: 'Ready', requesting_permission: 'Waiting for microphone permission', listening: 'Listening', recognizing: 'Hearing you…',
@@ -41,7 +41,7 @@ const en: VoiceStrings = {
 const hi: VoiceStrings = {
   open: '🎙 वॉइस मोड', title: 'वॉइस मोड', subtitle: 'आरा से बात कीजिए। वह सुनती है, बोलकर जवाब देती है, फिर से सुनती है।',
   privacy: 'माइक्रोफ़ोन सिर्फ़ “शुरू करें” दबाने के बाद और जब तक लाल “सुन रही है” दिखे, तभी इस्तेमाल होता है। आपके ब्राउज़र की स्पीच सेवा आवाज़ को प्रोसेस कर सकती है। टाइप करना हमेशा चलता है।',
-  start: 'बोलना शुरू करें', end: 'वॉइस सत्र बंद करें', continue: 'फिर से बोलें', pauseListening: 'सुनना रोकें', stopSpeaking: 'बोलना रोकें', replay: 'जवाब फिर सुनें',
+  start: 'बोलना शुरू करें', end: 'वॉइस सत्र बंद करें', continue: 'फिर से बोलें', more: 'और', fewer: 'कम', pauseListening: 'सुनना रोकें', stopSpeaking: 'बोलना रोकें', replay: 'जवाब फिर सुनें',
   typing: 'टाइप करें', history: 'बातचीत का इतिहास', heard: 'आपने कहा', answer: 'आरा', rate: 'बोलने की गति', slower: 'धीमा', faster: 'तेज़',
   micOn: 'माइक्रोफ़ोन चालू', micOff: 'माइक्रोफ़ोन बंद', language: 'भाषा',
   state: { idle: 'तैयार', requesting_permission: 'माइक्रोफ़ोन की अनुमति का इंतज़ार', listening: 'सुन रही है', recognizing: 'आपकी बात सुन रही है…',
@@ -66,7 +66,7 @@ const hi: VoiceStrings = {
 const ta: VoiceStrings = {
   open: '🎙 குரல் முறை', title: 'குரல் முறை', subtitle: 'ஆராவிடம் பேசுங்கள். அவள் கேட்டு, குரலில் பதில் சொல்லி, மீண்டும் கேட்பாள்.',
   privacy: '“தொடங்கு” அழுத்திய பிறகு, சிவப்பு “கேட்கிறது” குறி தெரியும் வரை மட்டுமே மைக்ரோஃபோன் பயன்படும். உங்கள் உலாவியின் பேச்சுச் சேவை ஒலியைச் செயலாக்கலாம். தட்டச்சு எப்போதும் வேலை செய்யும்.',
-  start: 'பேசத் தொடங்கு', end: 'குரல் அமர்வை முடி', continue: 'மீண்டும் பேசு', pauseListening: 'கேட்பதை இடைநிறுத்து', stopSpeaking: 'பேசுவதை நிறுத்து', replay: 'பதிலை மீண்டும் கேள்',
+  start: 'பேசத் தொடங்கு', end: 'குரல் அமர்வை முடி', continue: 'மீண்டும் பேசு', more: 'மேலும்', fewer: 'குறைவாக', pauseListening: 'கேட்பதை இடைநிறுத்து', stopSpeaking: 'பேசுவதை நிறுத்து', replay: 'பதிலை மீண்டும் கேள்',
   typing: 'தட்டச்சுக்கு மாறு', history: 'உரையாடல் வரலாறு', heard: 'நீங்கள் சொன்னது', answer: 'ஆரா', rate: 'பேசும் வேகம்', slower: 'மெதுவாக', faster: 'வேகமாக',
   micOn: 'மைக்ரோஃபோன் இயக்கத்தில்', micOff: 'மைக்ரோஃபோன் அணைப்பில்', language: 'மொழி',
   state: { idle: 'தயார்', requesting_permission: 'மைக்ரோஃபோன் அனுமதிக்குக் காத்திருக்கிறது', listening: 'கேட்கிறது', recognizing: 'நீங்கள் பேசுவதைக் கேட்கிறது…',
