@@ -95,12 +95,36 @@ GENERAL_UNWELL = [r"உடம்பு\s*சரி\s*இல்ல", r"உடம�
 SYMPTOM_LABELS = {"dizziness": {"ta": "தலைசுற்றல்", "en": "dizziness"}, "headache": {"ta": "தலைவலி", "en": "headache"}}
 
 
+def _symptom_denied(t: str, start: int, end: int) -> bool:
+    """AARA-UAT-004: is this symptom mention explicitly denied? Deliberately narrow, so a real symptom is not dropped:
+    English negation within the three words BEFORE it ("no dizziness", "I don't have a headache"), or Tamil/Hindi/
+    transliterated negation within the three words AFTER it ("தலைவலி இல்லை", "चक्कर नहीं", "thala vali illa"), in the
+    same clause and comma segment, with no affirmative verb in between. Uncertain mentions ("maybe a headache") are
+    never treated as denied. Uses globals at call time, so the Hindi extensions below apply."""
+    bounds = [0] + [x for m in re.finditer(_CLAUSE_SPLIT, t) for x in (m.start(), m.end())] + [len(t)]
+    c0 = max(b for b in bounds[::2] if b <= start)
+    c1 = min(b for b in bounds[1::2] if b >= end)
+    before = re.split(_SEGMENT_SPLIT, t[c0:start])[-1]
+    after = re.split(_SEGMENT_SPLIT, t[end:c1])[0]
+    segment = before + t[start:end] + after
+    if _any(UNCERTAIN, segment):
+        return False
+    if re.search(EN_NEG, " ".join(before.split()[-3:])):
+        return True
+    words = after.split()[:3]
+    tail = " ".join(words)
+    neg = re.search(TA_NEG, tail)
+    return bool(neg and not re.search(TA_AFFIRM_VERB, tail[:neg.start()]))
+
+
 def detect_symptoms(text: str) -> list[str]:
-    """Return recognised symptoms in order of first mention (dizziness and headache are distinct)."""
+    """Return recognised symptoms in order of first mention (dizziness and headache are distinct).
+    Explicitly denied mentions are ignored (AARA-UAT-004): "No dizziness today" does not record dizziness."""
     t = normalize(text)
     found = []
     for name, patterns in SYMPTOM_PATTERNS.items():
-        positions = [m.start() for p in patterns for m in [re.search(p, t)] if m]
+        positions = [m.start() for p in patterns for m in re.finditer(p, t)
+                     if m.group(0).strip() and not _symptom_denied(t, m.start(), m.end())]
         if positions:
             found.append((min(positions), name))
     return [name for _, name in sorted(found)]
