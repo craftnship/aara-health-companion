@@ -109,12 +109,38 @@ def _symptom_denied(t: str, start: int, end: int) -> bool:
     segment = before + t[start:end] + after
     if _any(UNCERTAIN, segment):
         return False
-    if re.search(EN_NEG, " ".join(before.split()[-3:])):
+    tail = " ".join(after.split()[:3])
+    # "not only/just a headache", "தலைவலி மட்டும் இல்ல", "सिर्फ सिरदर्द नहीं": the symptom is present, plus more.
+    if re.search(ONLY_BEFORE, " ".join(before.split()[-4:])) or re.search(ONLY_AFTER, tail):
+        return False
+    if _double_negation(before, tail):
+        return False
+    # A denial carries across an "or" list: "I don't have a headache or dizziness".
+    window = before.split()[-3:]
+    if re.search(r"\b(?:or|nor)\s+(?:any\s+|a\s+|an\s+)?$", before):
+        window = re.split(r"\s(?:and|aur|और)\s", f" {before} ")[-1].split()[-8:]
+    if re.search(EN_NEG, " ".join(window)):
         return True
-    words = after.split()[:3]
-    tail = " ".join(words)
     neg = re.search(TA_NEG, tail)
     return bool(neg and not re.search(TA_AFFIRM_VERB, tail[:neg.start()]))
+
+
+ONLY_BEFORE = r"\bnot\s+(?:only|just|merely)\b|(?:^|\s)(?:सिर्फ|केवल)(?=\s|$)|\bsirf\b|\bkeval\b"
+ONLY_AFTER = r"மட்டும்|மட்டுமே|\bmattum|\bmatum"
+_LIST_JOIN = r"\s(?:and|or|aur|ya|और|या|மற்றும்)\s"
+
+
+def _double_negation(before: str, tail: str) -> bool:
+    """AARA-UAT-004 follow-up: two separate negations around one mention ("It's not that I don't have a headache",
+    "I never said I had no headache", "ऐसा नहीं है कि सिरदर्द नहीं है", "தலைவலி இல்லாம இல்லை") cancel out, so the
+    mention must not be dropped. A repeated emphatic "no no" / "illa illa" counts once; "neither ... nor" is one
+    negation; list joins ("no headache and no dizziness") separate the negations of different symptoms."""
+    words = re.split(_LIST_JOIN, f" {before} ")[-1].split()
+    flags = [w != "nor" and bool(re.search(EN_NEG, w) or re.search(TA_NEG, w)) for w in words]
+    runs = sum(1 for i, f in enumerate(flags) if f and (i == 0 or not flags[i - 1]))
+    if runs >= 2 or (runs and re.search(TA_NEG, tail)):
+        return True
+    return bool(re.search(r"(?:இல்லாம|illaam|illam)\S*\s+\S*" + TA_NEG, tail))
 
 
 def detect_symptoms(text: str) -> list[str]:

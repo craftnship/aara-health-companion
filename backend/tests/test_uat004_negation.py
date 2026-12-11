@@ -109,3 +109,88 @@ def test_urgent_pathway_is_unchanged_when_a_symptom_is_denied(client, lang, text
 def test_denied_warning_sign_still_handled_as_before(client):
     r = client.post("/api/ask", json={"text": "No chest pain, but I feel dizzy.", "language": "en-IN"}).json()
     assert r["safetyLevel"] != "urgent" and r["conversation"]["symptom"] == "dizziness"
+
+
+# --- AARA-UAT-004 follow-up: negation edge cases (PO deployment review) ---------------------------------------------
+
+NOT_ONLY = [  # "not only X (but also Y)": X is present, not denied.
+    ("en-IN", "Not only headache but also dizziness"),
+    ("en-IN", "Not just a headache, I'm dizzy too"),
+    ("ta-IN", "தலைவலி மட்டும் இல்ல, தலை சுத்தலும் இருக்கு"),
+    ("hi-IN", "सिर्फ़ सिरदर्द नहीं, चक्कर भी आ रहे हैं"),
+    ("hi-IN", "sirf sar dard nahi, chakkar bhi hai"),
+    ("ta-IN", "thala vali mattum illa, thala suthudhu kooda"),
+]
+DOUBLE_NEGATION = [  # two negations cancel: the symptom must not be dropped.
+    ("en-IN", "It's not that I don't have a headache"),
+    ("en-IN", "I never said I had no headache"),
+    ("ta-IN", "தலைவலி இல்லாம இல்லை"),
+    ("hi-IN", "ऐसा नहीं है कि सिरदर्द नहीं है"),
+]
+EDGE_DETECTION = [
+    ("I had a headache yesterday but not now", ["headache"]),      # historical: it was reported, never denied
+    ("I used to get headaches, not anymore", ["headache"]),
+    ("நேத்து தலைவலி இருந்துச்சு, இப்போ இல்லை", ["headache"]),
+    ("कल सिरदर्द था, अब नहीं है", ["headache"]),
+    ("I haven't had any dizziness since last week", []),            # historical denial
+    ("I'm not sure if I have a headache", ["headache"]),            # ambiguous: never treated as denied
+    ("Maybe no dizziness, I can't tell", ["dizziness"]),
+    ("தலைவலி இருக்கா இல்லையா தெரியல", ["headache"]),
+    ("पता नहीं सिरदर्द है या नहीं", ["headache"]),
+    ("I don't have a headache or dizziness", []),                   # a denial carries across an "or" list
+    ("I didn't have any headache or any dizziness", []),
+    ("I'm not sleeping well and have a headache or dizziness", ["headache", "dizziness"]),
+    ("no headache and no dizziness", []),                           # separate denials are not a double negation
+    ("neither headache nor dizziness", []),
+    ("No no, no headache", []),                                     # emphatic repetition is one denial
+    ("no no headache", []),
+    ("thala vali illa illa", []),
+    ("தலைவலி இல்ல இல்ல", []),
+    ("sar dard nahi aur chakkar nahi", []),
+]
+
+
+@pytest.mark.parametrize("lang,text", NOT_ONLY)
+def test_not_only_keeps_both_symptoms(lang, text):
+    assert conv.detect_symptoms(text) == ["headache", "dizziness"]
+
+
+@pytest.mark.parametrize("lang,text", DOUBLE_NEGATION)
+def test_double_negation_is_not_a_denial(lang, text):
+    assert conv.detect_symptoms(text) == ["headache"]
+
+
+@pytest.mark.parametrize("text,expected", EDGE_DETECTION)
+def test_negation_edge_cases(text, expected):
+    assert sorted(conv.detect_symptoms(text)) == sorted(expected)
+
+
+@pytest.mark.parametrize("lang,text", NOT_ONLY + DOUBLE_NEGATION)
+def test_edge_cases_start_a_symptom_check_not_reassurance(client, lang, text):
+    r = client.post("/api/ask", json={"text": text, "language": lang}).json()
+    assert r["conversation"]["symptom"] == "headache"
+    lowered = r["reply"].lower()
+    assert "you are safe" not in lowered and "you're safe" not in lowered and "no warning" not in lowered
+
+
+@pytest.mark.parametrize("lang,text", [
+    ("en-IN", "Not only headache but also chest pain"),
+    ("hi-IN", "सिर्फ़ सिरदर्द नहीं, सीने में दर्द भी है"),
+    ("ta-IN", "தலைவலி மட்டும் இல்ல, நெஞ்சு வலிக்குது"),
+])
+def test_urgent_pathway_with_not_only(client, lang, text):
+    r = client.post("/api/ask", json={"text": text, "language": lang}).json()
+    assert r["safetyLevel"] == "urgent" and "108" in r["reply"]
+
+
+@pytest.mark.parametrize("text,expected", [   # the "or" rule never carries a denial into a new affirmative clause
+    ("I don't have a headache or I feel dizzy", ["dizziness"]),
+    ("I don't have a fever, or rather I am dizzy", ["dizziness"]),
+    ("No fever or cough, I have a headache", ["headache"]),
+    ("I don't have a cough or fever but I have a headache or dizziness", ["headache", "dizziness"]),
+    ("I don't have a cough and I have a headache or dizziness", ["headache", "dizziness"]),
+    ("I don't have fever or any cough, and yes I do have a headache", ["headache"]),
+    ("Did I have a headache or dizziness? I'm not sure", ["headache", "dizziness"]),
+])
+def test_or_rule_stops_at_a_new_affirmative_clause(text, expected):
+    assert sorted(conv.detect_symptoms(text)) == sorted(expected)
