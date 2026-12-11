@@ -224,9 +224,16 @@ def _strip_presyncope(text: str) -> str:
     return text
 
 
+EN_AFFIRM = r"\b(?:i|i'm|i am|i've|i have|there is|there's|now)\s+(?:have|having|has|feel|feeling|got|get|getting|am|is|also|really)?\b"
+
+
 def _is_negated(clause: str, segment_start: int, segment: str, start: int, end: int) -> bool:
-    # English negation precedes the symptom within the same comma segment ("no chest pain").
-    if re.search(EN_NEG, segment[: start - segment_start]):
+    # English negation precedes the symptom within the same comma segment ("no chest pain"). AARA-UAT-005: its scope
+    # ends at a list join ("No fever and I cannot breathe") and at a later affirmative ("I don't feel well, I have...")
+    # so a negation of something else never suppresses an urgent warning sign.
+    prefix = re.split(r"\s(?:and|plus|also)\s", f" {segment[: start - segment_start]}")[-1]
+    neg = list(re.finditer(EN_NEG, prefix))
+    if neg and not re.search(EN_AFFIRM, prefix[neg[-1].end():]):
         return True
     # Tamil/Tanglish negation follows the symptom ("நெஞ்சுவலி இல்லை"), possibly after a list,
     # unless an affirmative verb intervenes ("மூச்சு வாங்குது, நெஞ்சுவலி இல்லை").
